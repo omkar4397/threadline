@@ -4,11 +4,13 @@ import { createClient } from "@/lib/supabase/server";
 import { loadExpenseCategories, loadPartners, loadPricingLists, loadTaskNames } from "@/lib/data";
 import { getLatestRates } from "@/lib/fx-server";
 import { ProjectDetail } from "@/components/projects/project-detail";
+import { parseView } from "@/lib/activity";
 
 export const metadata: Metadata = { title: "Project" };
 
-export default async function ProjectPage({ params }: PageProps<"/projects/[id]">) {
+export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[id]">) {
   const { id } = await params;
+  const { view } = await searchParams;
   const supabase = await createClient();
   const { data: project } = await supabase.from("projects").select("*").eq("id", id).maybeSingle();
   if (!project) notFound();
@@ -36,6 +38,7 @@ export default async function ProjectPage({ params }: PageProps<"/projects/[id]"
       project={project}
       context={{ projects: [project], clients: [client], tasks: tasks ?? [], expenses: expenses ?? [], vendors, designers, taskNames }}
       categories={categories}
+      initialView={parseView(view)}
       pricing={{
         lines: pricingLines ?? [],
         itemTypes: pricingLists.itemTypes,

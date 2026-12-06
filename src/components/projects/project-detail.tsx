@@ -11,17 +11,22 @@ import { useConfirm } from "@/components/ui/confirm";
 import { useToast } from "@/components/ui/toast";
 import { TaskDetailPanel, type NewTaskDraft } from "@/components/tasks/task-detail-panel";
 import { useTaskActions } from "@/components/tasks/use-task-actions";
+import { ExpenseSheet } from "@/components/expenses/expense-sheet";
+import { categoryLabel, payeeLabel } from "@/components/expenses/labels";
+import { PricingLineSheet } from "@/components/pricing/pricing-line-sheet";
+import { PricingLinesTable, PricingTools, pricingNames, projectPricing, type LatestRatesProp } from "@/components/pricing/pricing-section";
 import { deleteRow, updateRow } from "@/lib/mutations";
-import { diffDays, durationDays, formatLong, formatRange, todayISO } from "@/lib/dates";
+import { formatLong, todayISO } from "@/lib/dates";
 import { assessProjectRisk, compareTasks, describeRisk } from "@/lib/scheduling";
-import { nextTaskStatus, PROJECT_STATUSES, PROJECT_STATUS_LABEL, STATUS_COLOR, TASK_STATUS_LABEL } from "@/lib/labels";
+import { PROJECT_STATUSES, PROJECT_STATUS_LABEL } from "@/lib/labels";
 import { errorMessage, text } from "@/lib/form";
-import { ExpensesSection } from "@/components/expenses/expenses-section";
-import { PricingSection, type LatestRatesProp } from "@/components/pricing/pricing-section";
-import { formatMoney, totalOf } from "@/lib/expenses";
+import { categoryKey, filterExpenses, formatMoney, payeeKey, totalOf, totalsBy } from "@/lib/expenses";
+import { buildActivity, groupByMonth, nextOpenTask, type ProjectView } from "@/lib/activity";
 import { createClient } from "@/lib/supabase/client";
-import type { ExpenseCategory, PricingItemType, PricingLine, PricingProduct, Project, ProjectFxRate, Task, TaskContext } from "@/lib/types";
+import type { Expense, ExpenseCategory, PricingItemType, PricingLine, PricingProduct, Project, ProjectFxRate, TaskContext } from "@/lib/types";
 import { ProjectBadges } from "./project-badges";
+import { ProjectOverview } from "./project-overview";
+import { AddMenu, EmptyList, ExpenseRow, MonthHeading, QuoteRow, TaskRow, ViewChips, type AddChoice } from "./project-activity";
 
 export type PricingProps = {
   lines: PricingLine[];
@@ -37,27 +42,57 @@ export function ProjectDetail({
   context,
   categories,
   pricing,
+  initialView,
 }: {
   project: Project;
   context: TaskContext;
   categories: ExpenseCategory[];
   pricing: PricingProps;
+  initialView: ProjectView;
 }) {
   const router = useRouter();
   const confirm = useConfirm();
   const toast = useToast();
+  const { setStatus } = useTaskActions();
+  const [view, setViewState] = useState<ProjectView>(initialView);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<NewTaskDraft | null>(null);
+  const [lineOpen, setLineOpen] = useState<PricingLine | "new" | null>(null);
+  const [expenseOpen, setExpenseOpen] = useState<Expense | "new" | null>(null);
+  const [editing, setEditing] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const { setStatus } = useTaskActions();
+  const [category, setCategory] = useState("");
+  const [payee, setPayee] = useState("");
+
   const client = context.clients[0];
   const tasks = [...context.tasks].sort(compareTasks);
+  const expenses = context.expenses ?? [];
+  const { vendors, designers } = context;
   const today = todayISO();
   const risk = assessProjectRisk(project, tasks, today);
-  const done = tasks.filter((t) => t.status === "done").length;
-  const expenses = context.expenses ?? [];
+  const priced = projectPricing(project, pricing.lines, pricing.lockedRates);
+  const names = pricingNames(pricing.itemTypes, pricing.products, vendors, designers);
+  const spent = totalOf(expenses);
+  const activity = buildActivity(tasks, pricing.lines, expenses);
+  const counts = { all: activity.length, tasks: tasks.length, quote: pricing.lines.length, expenses: expenses.length };
+
+  function setView(next: ProjectView) {
+    setViewState(next);
+    setSelecting(false);
+    setPicked(new Set());
+    // Kept in the link so a refresh or coming back keeps the same view.
+    const url = new URL(window.location.href);
+    if (next === "all") url.searchParams.delete("view");
+    else url.searchParams.set("view", next);
+    window.history.replaceState(null, "", url);
+  }
+
+  function add(choice: AddChoice) {
+    if (choice === "task" || choice === "milestone") setDraft({ kind: choice, projectId: project.id });
+    else if (choice === "quote") setLineOpen("new");
+    else setExpenseOpen("new");
+  }
 
   function togglePicked(id: string) {
     setPicked((cur) => {
@@ -120,6 +155,57 @@ export function ProjectDetail({
     }
   }
 
+  const taskRow = (task: (typeof tasks)[number], showTag: boolean) => (
+    <TaskRow
+      key={task.id}
+      task={task}
+      today={today}
+      vendors={vendors}
+      designers={designers}
+      expenses={expenses}
+      showTag={showTag}
+      selecting={selecting}
+      picked={picked.has(task.id)}
+      onToggle={() => togglePicked(task.id)}
+      onOpen={() => setSelectedTaskId(task.id)}
+      onStatus={(s) => setStatus(task, s)}
+    />
+  );
+  const expenseRow = (e: Expense, showTag: boolean) => (
+    <ExpenseRow key={e.id} expense={e} categories={categories} tasks={tasks} vendors={vendors} designers={designers} showTag={showTag} onOpen={() => setExpenseOpen(e)} />
+  );
+
+  // Expense filters only list what this project actually has.
+  const visibleExpenses = filterExpenses(expenses, { category, payee }, categories).sort(
+    (a, b) => b.spent_on.localeCompare(a.spent_on) || b.created_at.localeCompare(a.created_at),
+  );
+  const expenseFiltered = Boolean(category || payee);
+  const categoryOptions = totalsBy(expenses, (e) => categoryKey(e, categories)).map((g) => ({ key: g.key, label: categoryLabel(g.key, categories) }));
+  const payeeOptions = totalsBy(expenses, payeeKey).map((g) => ({ key: g.key, label: payeeLabel(g.key, vendors, designers) }));
+
+  const toolbar =
+    view === "all" ? (
+      <AddMenu onPick={add} />
+    ) : view === "tasks" ? (
+      selecting ? null : (
+        <>
+          {tasks.length > 0 ? <Button onClick={() => setSelecting(true)}>Select…</Button> : null}
+          <Button onClick={() => add("milestone")}>+ Milestone</Button>
+          <Button variant="primary" onClick={() => add("task")}>
+            + Task
+          </Button>
+        </>
+      )
+    ) : view === "quote" ? (
+      <Button variant="primary" onClick={() => add("quote")}>
+        + Add line
+      </Button>
+    ) : (
+      <Button variant="primary" onClick={() => add("expense")}>
+        + Add expense
+      </Button>
+    );
+
   return (
     <>
       <Link href={`/clients/${client.id}`} className="mb-3 inline-flex min-h-11 items-center text-sm text-muted hover:text-ink">
@@ -129,7 +215,7 @@ export function ProjectDetail({
         title={project.name}
         subtitle={
           <span className="flex flex-wrap items-center gap-2">
-            Delivery {formatLong(project.delivery_date)} · {done}/{tasks.length} done
+            Delivery {formatLong(project.delivery_date)}
             <ProjectBadges project={project} risk={risk} />
           </span>
         }
@@ -154,115 +240,143 @@ export function ProjectDetail({
         </div>
       ) : null}
 
-      <div className="mb-2 flex flex-wrap items-end justify-between gap-2">
-        <h2 className="text-lg font-semibold">Tasks &amp; milestones</h2>
-        {selecting ? null : (
-          <div className="flex flex-wrap gap-2">
-            {tasks.length > 0 ? <Button onClick={() => setSelecting(true)}>Select…</Button> : null}
-            <Button onClick={() => setDraft({ kind: "milestone", projectId: project.id })}>+ Milestone</Button>
-            <Button variant="primary" onClick={() => setDraft({ kind: "task", projectId: project.id })}>
-              + Task
-            </Button>
-          </div>
-        )}
-      </div>
-      <Card>
-        <ol>
-          {tasks.map((task) => {
-            const vendor = context.vendors.find((v) => v.id === task.vendor_id);
-            const designer = context.designers.find((d) => d.id === task.designer_id);
-            const assignee = task.assigned_to_self ? "Me" : (vendor?.name ?? designer?.name ?? "Unassigned");
-            const overdue = task.status !== "done" && diffDays(task.end_date, today) < 0;
-            const milestone = task.kind === "milestone";
-            const taskSpend = totalOf(expenses.filter((e) => e.task_id === task.id));
-            const isPicked = picked.has(task.id);
-            return (
-              <li key={task.id} className={`flex items-stretch border-b border-line last:border-0 ${isPicked ? "bg-risk-soft" : ""}`}>
-                {selecting ? (
-                  <label className="flex w-14 shrink-0 cursor-pointer items-center justify-center">
-                    <input
-                      type="checkbox"
-                      checked={isPicked}
-                      onChange={() => togglePicked(task.id)}
-                      aria-label={`Select ${task.title}`}
-                      className="size-5 accent-(--color-risk)"
-                    />
-                  </label>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setStatus(task, nextTaskStatus(task.status))}
-                    className="flex w-14 shrink-0 items-center justify-center hover:bg-stone-50"
-                    aria-label={`${TASK_STATUS_LABEL[task.status]}. Change status of ${task.title}`}
-                    title={`${TASK_STATUS_LABEL[task.status]} — tap to change`}
-                  >
-                    <StatusIcon status={task.status} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => (selecting ? togglePicked(task.id) : setSelectedTaskId(task.id))}
-                  className="flex min-h-16 min-w-0 flex-1 items-center gap-3 py-3 pr-4 text-left hover:bg-stone-50"
-                >
-                  <span className="min-w-0 flex-1">
-                    <span className={`flex items-center gap-1.5 truncate text-sm font-medium ${task.status === "done" ? "text-muted line-through" : ""}`}>
-                      {milestone ? <span className="size-2.5 shrink-0 rounded-full bg-accent" aria-label="Milestone" /> : null}
-                      <span className="truncate">{task.title}</span>
-                    </span>
-                    <span className="block truncate text-xs text-muted">
-                      {assignee}
-                      {taskSpend > 0 ? ` · ${formatMoney(taskSpend)} spent` : ""}
-                      {task.notes ? ` · ${task.notes}` : ""}
-                    </span>
-                  </span>
-                  <span className="shrink-0 text-right text-xs">
-                    <span className={`block ${overdue ? "font-semibold text-risk" : "text-stone-600"}`}>{formatRange(task.start_date, task.end_date)}</span>
-                    <span className="block text-muted">{milestone ? "Milestone" : `${durationDays(task.start_date, task.end_date)} day${durationDays(task.start_date, task.end_date) === 1 ? "" : "s"}`}</span>
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-        {tasks.length === 0 ? (
-          <p className="px-4 py-8 text-center text-sm text-muted">No tasks yet. Add one for each piece of work, like research, sampling or printing, and milestones for key dates.</p>
-        ) : null}
-      </Card>
-      {selecting ? (
-        <div className="sticky bottom-20 z-30 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-3xl bg-surface shadow-soft p-2 shadow-lg md:bottom-4">
-          <span className="px-2 text-sm">{picked.size} selected</span>
-          <div className="flex gap-2">
-            <Button variant="ghost" onClick={stopSelecting}>
-              Cancel
-            </Button>
-            <Button variant="danger" onClick={deletePicked} disabled={picked.size === 0}>
-              Delete {picked.size > 0 ? picked.size : ""}
-            </Button>
-          </div>
-        </div>
-      ) : tasks.length > 0 ? (
-        <p className="mt-2 text-xs text-muted">Tap the circle to change status. Tap a row to edit dates, who it’s assigned to, or notes.</p>
-      ) : null}
-
-      <PricingSection project={project} {...pricing} vendors={context.vendors} designers={context.designers} />
-
-      <ExpensesSection
-        projectId={project.id}
-        expenses={expenses}
-        categories={categories}
+      <ProjectOverview
+        view={view}
+        onSelect={setView}
         tasks={tasks}
-        vendors={context.vendors}
-        designers={context.designers}
+        nextTask={nextOpenTask(tasks)}
+        quoted={priced.quoted}
+        earned={priced.summary.earned}
+        hasQuote={pricing.lines.length > 0 || priced.summary.fee !== null}
+        spent={spent}
+        expenseCount={expenses.length}
       />
 
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <ViewChips view={view} counts={counts} onChange={setView} />
+        <div className="ml-auto flex flex-wrap justify-end gap-2">{toolbar}</div>
+      </div>
+
+      {view === "all" ? (
+        activity.length === 0 ? (
+          <EmptyList>Nothing here yet. Use + Add for the first task, quote line or expense.</EmptyList>
+        ) : (
+          <Card>
+            <ul>
+              {groupByMonth(activity).map((group) => [
+                <MonthHeading key={group.month} month={group.month} />,
+                ...group.items.map((item) =>
+                  item.kind === "task" ? (
+                    taskRow(item.task, true)
+                  ) : item.kind === "expense" ? (
+                    expenseRow(item.expense, true)
+                  ) : (
+                    <QuoteRow key={item.id} line={item.line} locked={priced.locked} names={names} onOpen={() => setLineOpen(item.line)} />
+                  ),
+                ),
+              ])}
+            </ul>
+          </Card>
+        )
+      ) : null}
+
+      {view === "tasks" ? (
+        <>
+          {tasks.length === 0 ? (
+            <EmptyList>No tasks yet. Add one for each piece of work, like research, sampling or printing, and milestones for key dates.</EmptyList>
+          ) : (
+            <Card>
+              <ol>{tasks.map((t) => taskRow(t, false))}</ol>
+            </Card>
+          )}
+          {selecting ? (
+            <div className="sticky bottom-20 z-30 mt-2 flex flex-wrap items-center justify-between gap-2 rounded-3xl bg-surface p-2 shadow-lift md:bottom-4">
+              <span className="px-2 text-sm">{picked.size} selected</span>
+              <div className="flex gap-2">
+                <Button variant="ghost" onClick={stopSelecting}>
+                  Cancel
+                </Button>
+                <Button variant="danger" onClick={deletePicked} disabled={picked.size === 0}>
+                  Delete {picked.size > 0 ? picked.size : ""}
+                </Button>
+              </div>
+            </div>
+          ) : tasks.length > 0 ? (
+            <p className="mt-2 text-xs text-muted">Tap the circle to change status. Tap a row to edit dates, who it’s assigned to, or notes.</p>
+          ) : null}
+        </>
+      ) : null}
+
+      {view === "quote" ? (
+        <>
+          <PricingTools project={project} lines={pricing.lines} lockedRates={pricing.lockedRates} latest={pricing.latest} />
+          {pricing.lines.length === 0 ? (
+            <EmptyList>No pricing yet. Add a line for each fabric, design, sample, production run or courier you’re quoting.</EmptyList>
+          ) : (
+            <PricingLinesTable lines={pricing.lines} locked={priced.locked} names={names} onOpen={setLineOpen} />
+          )}
+          <p className="mt-2 text-xs text-muted">Only you can see pricing and margins.</p>
+        </>
+      ) : null}
+
+      {view === "expenses" ? (
+        <>
+          {expenses.length > 0 ? (
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <Select aria-label="Filter by category" value={category} onChange={(e) => setCategory(e.target.value)} className="w-full sm:w-56">
+                <option value="">All categories</option>
+                {categoryOptions.map((o) => (
+                  <option key={o.key} value={o.key}>
+                    {o.label}
+                  </option>
+                ))}
+              </Select>
+              <Select aria-label="Filter by vendor or designer" value={payee} onChange={(e) => setPayee(e.target.value)} className="w-full sm:w-56">
+                <option value="">All vendors &amp; designers</option>
+                {payeeOptions.map((o) => (
+                  <option key={o.key} value={o.key}>
+                    {o.label}
+                  </option>
+                ))}
+              </Select>
+              {expenseFiltered ? (
+                <>
+                  <span className="text-sm text-muted">
+                    {formatMoney(totalOf(visibleExpenses))} of {formatMoney(spent)}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      setCategory("");
+                      setPayee("");
+                    }}
+                  >
+                    Clear
+                  </Button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
+          {expenses.length === 0 ? (
+            <EmptyList>Nothing spent yet. Add fabric, printing, courier and other costs as they happen.</EmptyList>
+          ) : visibleExpenses.length === 0 ? (
+            <EmptyList>No expenses match these filters.</EmptyList>
+          ) : (
+            <Card>
+              <ul>{visibleExpenses.map((e) => expenseRow(e, false))}</ul>
+            </Card>
+          )}
+        </>
+      ) : null}
+
       {project.notes ? (
-        <section className="mt-6">
+        <section className="mt-8">
           <h2 className="mb-2 text-sm font-semibold text-muted">Notes</h2>
           <Card className="px-4 py-3 text-sm whitespace-pre-wrap">{project.notes}</Card>
         </section>
       ) : null}
 
-      <Button variant="danger" className="mt-6" onClick={remove}>
+      <Button variant="danger" className="mt-8" onClick={remove}>
         Delete project
       </Button>
 
@@ -275,29 +389,35 @@ export function ProjectDetail({
           setDraft(null);
         }}
       />
+      <PricingLineSheet
+        open={lineOpen !== null}
+        onClose={() => setLineOpen(null)}
+        projectId={project.id}
+        line={lineOpen && lineOpen !== "new" ? lineOpen : undefined}
+        defaultCurrency={priced.defaultCurrency}
+        itemTypes={pricing.itemTypes}
+        products={pricing.products}
+        fabricNames={pricing.fabricNames}
+        locked={priced.locked}
+        latest={pricing.latest?.rates ?? null}
+        vendors={vendors}
+        designers={designers}
+      />
+      <ExpenseSheet
+        open={expenseOpen !== null}
+        onClose={() => setExpenseOpen(null)}
+        projectId={project.id}
+        expense={expenseOpen && expenseOpen !== "new" ? expenseOpen : undefined}
+        tasks={tasks}
+        categories={categories}
+        vendors={vendors}
+        designers={designers}
+      />
       <Sheet open={editing} onClose={() => setEditing(false)} title="Edit project">
         {editing ? <EditProjectForm project={project} onClose={() => setEditing(false)} /> : null}
       </Sheet>
     </>
   );
-}
-
-function StatusIcon({ status }: { status: Task["status"] }) {
-  if (status === "done") {
-    return (
-      <span className="flex size-7 items-center justify-center rounded-full font-bold" style={{ background: STATUS_COLOR.done.bg, color: STATUS_COLOR.done.text }}>
-        ✓
-      </span>
-    );
-  }
-  if (status === "in_progress") {
-    return (
-      <span className="flex size-7 items-center justify-center rounded-full border-2" style={{ borderColor: "#7fa3d9" }}>
-        <span className="size-3 rounded-full" style={{ background: "#7fa3d9" }} />
-      </span>
-    );
-  }
-  return <span className="size-7 rounded-full border-2 border-stone-300" />;
 }
 
 function EditProjectForm({ project, onClose }: { project: Project; onClose: () => void }) {
