@@ -1,6 +1,78 @@
 # Pricing, quotes and margins: brainstorm notes
 
-Status: the Pricing section below is built (2026-10-31). Payment tracking and client-facing quotes are not.
+Status: the Pricing section ("Agreed design: Pricing section" below) is built (2026-10-31). The **quote sheet with payments** (next section) is agreed with the consultant (2026-12-08) and **not built yet**; it supersedes the built Pricing section where they differ.
+
+## Agreed design: quote sheet with payments (2026-12-08, not built)
+
+Goal: an Excel-like experience. One sheet per project holds every quote line with what the client is charged, what was agreed with the vendor, what has been paid, and what the consultant earns, all in one view, with no jumping between screens.
+
+### Project flow
+
+1. Create the project (client, name, delivery date).
+2. Plan costs: add lines with vendor/designer, item, quantity and the **agreed vendor price in INR**.
+3. Set the **client price in INR**, now or later. A line without a client price shows "client price not set": it is left out of "You earn", and the overview says e.g. "4 of 6 lines priced". (Today a missing client price counts as 0 and shows a loss; fix this.)
+4. Do the work: tasks and milestones track progress only.
+5. Pay vendors against lines (in parts, several lines per transfer).
+6. Unplanned costs not tied to a line stay ordinary expenses.
+7. Receive lump-sum payments from the client.
+8. Close: everything paid and received.
+
+### The sheet (desktop)
+
+- "List | Sheet" switch in the project's Quote view; the sheet edits in place (Tab / Enter move between cells, saves on leaving a cell, empty row at the bottom adds a line, dropdowns in cells for vendor and item, totals row, sort by column).
+- Column groups: **Client pays you** (quoted ₹, client currency) · **Agreed with vendor** (₹) · **Paid to vendor** (paid ₹ with progress bar, left ₹) · **You earn** (₹ and %).
+- Calculated cells look different (grey) from typed cells.
+- **Download .xlsx** of the sheet (lines, prices, payments, totals). Paste from Excel is deferred.
+
+### Phone
+
+- Lines as cards showing "✓ paid", "₹X left" or "₹X over"; tap to open: client / vendor / earn, progress bar, the line's payments, "+ Add payment".
+- Totals at the bottom (agreed · paid · left).
+
+### Client price: INR first
+
+- The consultant types only the **quoted price in INR**. The client-currency amount is calculated: ₹ ÷ the project's locked rate, **rounded to whole units** (SAR 809.96 → SAR 810).
+- **One client currency per project** (set on the project, e.g. "Client pays in: SAR"). For an INR client the currency column hides.
+- **You earn = quoted ₹ − agreed vendor ₹.** Exchange rates no longer move the margin.
+- The consulting fee is also entered in INR, with its client-currency value shown.
+- Updating the locked rate changes the client-currency figures, not the INR ones; warn before updating the rate on a project that already has client payments.
+- **USD total:** a "Show in USD" button, always visible next to the sheet totals, shows the total quoted converted to USD ("≈ USD 1,004") with a USD rate locked on the project like other rates. Hidden when the client currency is already USD.
+- Existing lines entered the old way (client rate in a foreign currency) are **not converted** in the database. The sheet shows their INR quote worked out from the saved price at the locked rate; editing such a line switches it to the INR-first way. The consultant will re-enter the current project as a fresh project.
+
+### Paying vendors
+
+- A **payment (transfer)** = date, total amount, **paid to** (vendor/designer/shipper), **paid from** (account), optional note.
+- A transfer is split across one or more lines. **"Pay <vendor>"** lists that vendor's unpaid lines with what is left on each, pre-filled and editable; "+ Add payment" on a line is a transfer covering just that line.
+- The transfer is stored once, so it appears as one expense matching the bank statement; lines see their share.
+- "Paid to" defaults to the line's vendor; it can be any partner (or typed new), which is how courier lines are paid to several shippers.
+- **Paid from**: a short account list managed in Settings, starting with **Me** and **Sakshi**, plus free text; remembers the last one used. Applies to all expenses (and can filter the Expenses page).
+- Line states: **✓ paid** (paid = agreed), **₹X left**, **₹X over** (red; pointed out, does not change "You earn").
+- Payments are expenses (category from the line's item type, e.g. Designing → Designer fees), so the Expenses page and yearly totals keep working.
+
+### Actual-cost lines (courier and similar)
+
+- A line can be **"Agreed price"** (normal) or **"Actual cost"**. The Courier & transportation item type defaults to actual cost.
+- Actual-cost lines have no agreed vendor price; **You earn = client price − total paid** (to any number of shippers), updating with each payment.
+- Until the line is marked **done**, its earning shows as "₹X so far" and the project total notes "includes 1 line still being paid".
+
+### Client payments
+
+- The client pays **lump sums**, not per line. A "Received from client" list under the sheet: date, amount **in the client currency**, optional note, received in (account).
+- Valued in INR at the project's locked rate (no "₹ actually credited" field; kept simple).
+- **Client owes** = quoted total in client currency − received, shown under the sheet and on the project's **Pricing overview card** ("client owes SAR 1,766", or "✓ client paid in full").
+- Money position: received − paid out = in hand.
+
+### Tasks
+
+- Tasks only track work. Remove the "Task (optional)" field from the expense form and the "₹ spent" under tasks. **Existing task links on expenses stay stored but are hidden.** No links from tasks to quote lines.
+
+### Data model sketch
+
+- `projects`: client currency; USD rate locked like other rates (`project_fx_rates`).
+- `pricing_lines`: client price in INR (nullable = not set), cost basis (`agreed` | `actual`), done flag for actual-cost lines; agreed vendor price nullable for actual-cost lines.
+- `expenses`: `paid_from` (text); payments split via `expense_allocations (expense_id, pricing_line_id, amount)`.
+- `client_payments`: project, date, amount, currency, note, received in.
+- `payment_accounts`: user's list (Me, Sakshi).
 
 ## Decisions so far (from the consultant)
 
@@ -14,7 +86,7 @@ Status: the Pricing section below is built (2026-10-31). Payment tracking and cl
   - **Courier**: tracked too (unit to be decided).
 - Quoted vs actual should later connect to the expenses already recorded in the app.
 
-## Agreed design: Pricing section (built 2026-10-31)
+## Agreed design: Pricing section (built 2026-10-31, being replaced by the quote sheet above)
 
 A separate **Pricing** section on each project comparing the price quoted to the client with the price agreed with the vendor. Not linked to Expenses; no payment tracking; private to the consultant.
 
