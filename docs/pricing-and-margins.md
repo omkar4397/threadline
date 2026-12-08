@@ -48,6 +48,7 @@ Goal: an Excel-like experience. One sheet per project holds every quote line wit
 - **Paid from**: a short account list managed in Settings, starting with **Me** and **Sakshi**, plus free text; remembers the last one used. Applies to all expenses (and can filter the Expenses page).
 - Line states: **✓ paid** (paid = agreed), **₹X left**, **₹X over** (red; pointed out, does not change "You earn").
 - Payments are expenses (category from the line's item type, e.g. Designing → Designer fees), so the Expenses page and yearly totals keep working.
+- **Linking an existing expense later**: an expense recorded first on the Expenses page (or through the chat connector below) can be linked to quote lines afterwards, with the same split as a payment. Two ways in: an optional "For quote line" field on the expense form (one line or split across several; same project only, same vendor's lines first), and "Link an existing expense" on a line (lists the project's unlinked expenses, same vendor first). Unlink or re-split at any time. Unlinked expenses still count as spending but not against any line; the Quote view notes "N expenses for this project aren't linked to a quote line".
 
 ### Actual-cost lines (courier and similar)
 
@@ -73,6 +74,24 @@ Goal: an Excel-like experience. One sheet per project holds every quote line wit
 - `expenses`: `paid_from` (text); payments split via `expense_allocations (expense_id, pricing_line_id, amount)`.
 - `client_payments`: project, date, amount, currency, note, received in.
 - `payment_accounts`: user's list (Me, Sakshi).
+
+## Later ideas (agreed to revisit, not scheduled)
+
+### Recording expenses from Claude chat (MCP connector)
+
+Discussed 2026-12-08; to build after steps 2 and 3.
+
+- The consultant tells Claude the day's expenses in chat (e.g. "Paid Jayita ₹10,000 from Sakshi's account for the Abaya designs, and ₹350 for an auto to the market"). Claude records them as ordinary expenses on the Expenses page, unlinked; the consultant links them to quote lines later in the app (see "Linking an existing expense later").
+- A remote MCP endpoint inside the Threadline Next.js app on Vercel (no extra hosting, free tier). Added in Claude as a custom connector.
+- Sign-in with OAuth as the consultant; the connector writes with the user's own session so RLS still applies. Never the service-role key.
+- Tools, kept short: list projects, vendors/designers, categories and payment accounts; add an expense; list recent expenses to check what was recorded. Maybe later: link an expense to a quote line.
+- No delete tools; nothing beyond what the user can see in the app.
+- Claude reads each expense back (amount, project, paid to, paid from) before saving.
+- Unknown vendor names: ask whether to add them, never guess.
+
+### Several print names on one line
+
+- A Designing line with a lump sum covering several prints (e.g. Jayita: Cord, Cord Inner dress, Ambre, Organza for ₹25,000). For now the names are typed together in the one print-name field. Later: names as tags, Qty from the count, one Excel row per name with the price once.
 
 ## Decisions so far (from the consultant)
 
