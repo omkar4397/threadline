@@ -73,6 +73,8 @@ describe("lineFigures", () => {
       marginPct: 4000 / 24000,
       unpriced: false,
       missingRate: null,
+      actual: false,
+      soFar: false,
     });
   });
 

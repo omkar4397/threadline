@@ -4,14 +4,15 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/misc";
 import { diffDays, durationDays, formatLong, formatMonth, formatRange, formatShort } from "@/lib/dates";
-import { categoryKey, formatMoney, payeeKey, totalOf } from "@/lib/expenses";
+import { categoryKey, formatMoney, payeeKey } from "@/lib/expenses";
 import { formatCurrency, type RateMap } from "@/lib/fx";
 import { formatQuantity, lineFigures } from "@/lib/pricing";
+import { payState } from "@/lib/payments";
 import { nextTaskStatus, STATUS_COLOR, TASK_STATUS_LABEL } from "@/lib/labels";
 import type { ProjectView } from "@/lib/activity";
 import type { Designer, Expense, ExpenseCategory, PricingLine, Task, Vendor } from "@/lib/types";
 import { categoryLabel, payeeLabel } from "@/components/expenses/labels";
-import type { pricingNames } from "@/components/pricing/pricing-section";
+import { payText, type pricingNames } from "@/components/pricing/pricing-section";
 
 export const VIEW_LABEL: Record<ProjectView, string> = { all: "All", tasks: "Tasks", quote: "Quote", expenses: "Expenses" };
 
@@ -113,7 +114,6 @@ export function TaskRow({
   today,
   vendors,
   designers,
-  expenses,
   showTag,
   selecting,
   picked,
@@ -125,7 +125,6 @@ export function TaskRow({
   today: string;
   vendors: Vendor[];
   designers: Designer[];
-  expenses: Expense[];
   showTag?: boolean;
   selecting?: boolean;
   picked?: boolean;
@@ -138,7 +137,6 @@ export function TaskRow({
   const assignee = task.assigned_to_self ? "Me" : (vendor?.name ?? designer?.name ?? "Unassigned");
   const overdue = task.status !== "done" && diffDays(task.end_date, today) < 0;
   const milestone = task.kind === "milestone";
-  const spend = totalOf(expenses.filter((e) => e.task_id === task.id));
   const days = durationDays(task.start_date, task.end_date);
 
   return (
@@ -170,7 +168,6 @@ export function TaskRow({
           </span>
           <span className="block truncate text-xs text-muted">
             {assignee}
-            {spend > 0 ? ` · ${formatMoney(spend)} spent` : ""}
             {task.notes ? ` · ${task.notes}` : ""}
           </span>
         </span>
@@ -186,21 +183,21 @@ export function TaskRow({
 export function ExpenseRow({
   expense,
   categories,
-  tasks,
   vendors,
   designers,
+  onQuote = 0,
   showTag,
   onOpen,
 }: {
   expense: Expense;
   categories: ExpenseCategory[];
-  tasks: Task[];
   vendors: Vendor[];
   designers: Designer[];
+  /** INR of this expense split across quote lines */
+  onQuote?: number;
   showTag?: boolean;
   onOpen: () => void;
 }) {
-  const taskTitle = tasks.find((t) => t.id === expense.task_id)?.title;
   const paidTo = payeeKey(expense) === "none" ? null : payeeLabel(payeeKey(expense), vendors, designers);
   return (
     <li className="flex items-stretch border-b border-line last:border-0">
@@ -217,7 +214,8 @@ export function ExpenseRow({
           <span className="block truncate text-xs text-muted">
             {showTag ? formatShort(expense.spent_on) : formatLong(expense.spent_on)}
             {paidTo ? ` · ${paidTo}` : ""}
-            {taskTitle ? ` · ${taskTitle}` : ""}
+            {expense.paid_from ? ` · from ${expense.paid_from}` : ""}
+            {onQuote > 0 ? (Math.abs(onQuote - Number(expense.amount)) < 0.005 ? " · on quote" : ` · ${formatMoney(onQuote)} on quote`) : ""}
           </span>
         </span>
         <span className="shrink-0 text-sm font-semibold tabular-nums">{formatMoney(Number(expense.amount))}</span>
@@ -232,15 +230,20 @@ export function QuoteRow({
   locked,
   currency,
   names,
+  paid = 0,
   onOpen,
 }: {
   line: PricingLine;
   locked: RateMap;
   currency: string;
   names: ReturnType<typeof pricingNames>;
+  /** INR paid to vendors on this line */
+  paid?: number;
   onOpen: () => void;
 }) {
-  const f = lineFigures(line, locked, currency);
+  const f = lineFigures(line, locked, currency, paid);
+  const actual = line.cost_basis === "actual";
+  const state = payState(actual ? 0 : f.vendorTotal, paid, actual, line.done);
   const loss = f.margin !== null && f.margin < 0;
   return (
     <li className="flex items-stretch border-b border-line last:border-0">
@@ -252,7 +255,8 @@ export function QuoteRow({
             <span className="truncate">{names.title(line)}</span>
           </span>
           <span className="block truncate text-xs text-muted">
-            {names.typeName(line)} · {formatQuantity(Number(line.quantity), line.unit)} · added {formatShort(line.created_at.slice(0, 10))}
+            {names.typeName(line)} · {formatQuantity(Number(line.quantity), line.unit)}
+            {state.kind === "nothing" ? "" : ` · ${state.kind === "unpaid" ? "not paid yet" : payText(state)}`}
           </span>
         </span>
         <span className="shrink-0 text-right text-sm font-semibold tabular-nums">
@@ -264,6 +268,7 @@ export function QuoteRow({
           {f.margin !== null ? (
             <span className={`block text-xs font-normal ${loss ? "text-risk" : "text-muted"}`}>
               {loss ? "loss" : "earn"} {formatCurrency(Math.abs(f.margin), "INR")}
+              {f.soFar ? " so far" : ""}
             </span>
           ) : null}
         </span>

@@ -1,6 +1,6 @@
 import "server-only";
 import { createClient } from "@/lib/supabase/server";
-import type { Client, Designer, Expense, ExpenseCategory, PricingItemType, PricingProduct, Project, Task, TaskName, Vendor } from "@/lib/types";
+import type { Client, Designer, Expense, ExpenseCategory, PaymentAccount, PricingItemType, PricingProduct, Project, Task, TaskName, Vendor } from "@/lib/types";
 
 // Every query below runs as the signed-in user, so RLS limits results to
 // their own rows.
@@ -38,6 +38,11 @@ export async function loadTaskNames() {
 export async function loadExpenseCategories() {
   const supabase = await createClient();
   return unwrap<ExpenseCategory[]>(await supabase.from("expense_categories").select("*").order("is_default", { ascending: false }).order("name"));
+}
+
+export async function loadPaymentAccounts() {
+  const supabase = await createClient();
+  return unwrap<PaymentAccount[]>(await supabase.from("payment_accounts").select("*").order("sort_order").order("name"));
 }
 
 export async function loadPartners() {

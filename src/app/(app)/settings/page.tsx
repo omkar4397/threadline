@@ -1,23 +1,25 @@
 import type { Metadata } from "next";
-import { loadExpenseCategories, loadPricingLists, loadTaskNames } from "@/lib/data";
+import { loadExpenseCategories, loadPaymentAccounts, loadPricingLists, loadTaskNames } from "@/lib/data";
 import { createClient } from "@/lib/supabase/server";
 import { PageHeader } from "@/components/ui/misc";
 import { TaskNamesEditor } from "@/components/settings/task-names-editor";
 import { AccountSettings } from "@/components/settings/account-settings";
 import { ExpenseCategoriesEditor } from "@/components/settings/expense-categories-editor";
 import { PricingListsEditor } from "@/components/settings/pricing-lists-editor";
+import { PaymentAccountsEditor } from "@/components/settings/payment-accounts-editor";
 
 export const metadata: Metadata = { title: "Settings" };
 
 export default async function SettingsPage() {
   const supabase = await createClient();
-  const [taskNames, categories, { data: expenseRows }, pricingLists, { data: pricingRows }, { data }] = await Promise.all([
+  const [taskNames, categories, { data: expenseRows }, pricingLists, { data: pricingRows }, { data }, accounts] = await Promise.all([
     loadTaskNames(),
     loadExpenseCategories(),
-    supabase.from("expenses").select("category_id"),
+    supabase.from("expenses").select("category_id, paid_from"),
     loadPricingLists(),
     supabase.from("pricing_lines").select("item_type_id, product_id"),
     supabase.auth.getClaims(),
+    loadPaymentAccounts(),
   ]);
   const typeUsage: Record<string, number> = {};
   const productUsage: Record<string, number> = {};
@@ -27,6 +29,8 @@ export default async function SettingsPage() {
   }
   const usage: Record<string, number> = {};
   for (const e of expenseRows ?? []) if (e.category_id) usage[e.category_id] = (usage[e.category_id] ?? 0) + 1;
+  const accountUsage: Record<string, number> = {};
+  for (const e of expenseRows ?? []) if (e.paid_from) accountUsage[e.paid_from.toLowerCase()] = (accountUsage[e.paid_from.toLowerCase()] ?? 0) + 1;
   const username = (data?.claims?.user_metadata as { username?: string } | undefined)?.username ?? "";
 
   return (
@@ -41,6 +45,11 @@ export default async function SettingsPage() {
         <h2 className="text-lg font-semibold">Expense categories</h2>
         <p className="mb-4 text-sm text-muted">Pick from these when adding an expense. New categories typed in an expense are added here too.</p>
         <ExpenseCategoriesEditor key={categories.map((c) => `${c.id}:${c.updated_at}`).join("|")} categories={categories} usage={usage} />
+      </section>
+      <section className="mb-10">
+        <h2 className="text-lg font-semibold">Payment accounts</h2>
+        <p className="mb-4 text-sm text-muted">Where payments are made from. Pick one when you pay a vendor or add an expense; you can also type any other account there.</p>
+        <PaymentAccountsEditor key={accounts.map((a) => `${a.id}:${a.updated_at}`).join("|")} accounts={accounts} usage={accountUsage} />
       </section>
       <section className="mb-10">
         <h2 className="text-lg font-semibold">Pricing lists</h2>

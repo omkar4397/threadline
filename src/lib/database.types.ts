@@ -10,6 +10,7 @@ type VendorType = "fabric_supplier" | "printer" | "manufacturer" | "shipper" | "
 type PricingUnit = "metre" | "piece" | "design" | "shipment" | "set" | "kg" | "flat";
 type PricingDetail = "none" | "text" | "product";
 type PricingBasis = "unit" | "total";
+type PricingCostBasis = "agreed" | "actual";
 
 type Table<Row, Required extends keyof Row> = {
   Row: Row;
@@ -98,7 +99,7 @@ export type Database = {
         "name"
       >;
       pricing_item_types: Table<
-        Meta & { name: string; default_unit: PricingUnit; detail: PricingDetail; sort_order: number },
+        Meta & { name: string; default_unit: PricingUnit; detail: PricingDetail; cost_basis: PricingCostBasis; sort_order: number },
         "name"
       >;
       pricing_products: Table<Meta & { name: string; default_unit: PricingUnit }, "name">;
@@ -115,6 +116,8 @@ export type Database = {
           client_currency: string;
           client_rate_inr: number | null;
           price_basis: PricingBasis;
+          cost_basis: PricingCostBasis;
+          done: boolean;
           vendor_id: string | null;
           designer_id: string | null;
         },
@@ -143,14 +146,23 @@ export type Database = {
           amount: number;
           spent_on: string;
           description: string | null;
+          paid_from: string | null;
         },
         "project_id" | "amount"
       >;
+      expense_allocations: {
+        Row: { id: string; user_id: string; expense_id: string; pricing_line_id: string; amount: number; created_at: string };
+        Insert: { id?: string; user_id?: string; expense_id: string; pricing_line_id: string; amount: number; created_at?: string };
+        Update: Partial<{ expense_id: string; pricing_line_id: string; amount: number }>;
+        Relationships: [];
+      };
+      payment_accounts: Table<Meta & { name: string; sort_order: number }, "name">;
     };
     Views: { [_ in never]: never };
     Functions: {
       create_owner_account: { Args: { p_username: string; p_password: string }; Returns: undefined };
       owner_exists: { Args: never; Returns: boolean };
+      save_expense: { Args: { p_id: string | null; p_values: Json; p_allocations: Json }; Returns: string };
     };
     Enums: {
       project_status: ProjectStatus;
@@ -160,6 +172,7 @@ export type Database = {
       pricing_unit: PricingUnit;
       pricing_detail: PricingDetail;
       pricing_basis: PricingBasis;
+      pricing_cost_basis: PricingCostBasis;
     };
     CompositeTypes: { [_ in never]: never };
   };

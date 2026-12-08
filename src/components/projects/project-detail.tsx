@@ -11,7 +11,7 @@ import { useConfirm } from "@/components/ui/confirm";
 import { useToast } from "@/components/ui/toast";
 import { TaskDetailPanel, type NewTaskDraft } from "@/components/tasks/task-detail-panel";
 import { useTaskActions } from "@/components/tasks/use-task-actions";
-import { ExpenseSheet } from "@/components/expenses/expense-sheet";
+import { ExpenseSheet, payeeValue, type ExpensePrefill, type QuoteForPayments } from "@/components/expenses/expense-sheet";
 import { categoryLabel, payeeLabel } from "@/components/expenses/labels";
 import { PricingLineSheet } from "@/components/pricing/pricing-line-sheet";
 import { PricingLinesTable, PricingTools, pricingNames, projectPricing, QuoteTotals, type LatestRatesProp } from "@/components/pricing/pricing-section";
@@ -22,9 +22,10 @@ import { assessProjectRisk, compareTasks, describeRisk } from "@/lib/scheduling"
 import { PROJECT_STATUSES, PROJECT_STATUS_LABEL } from "@/lib/labels";
 import { errorMessage, text } from "@/lib/form";
 import { categoryKey, filterExpenses, formatMoney, payeeKey, totalOf, totalsBy } from "@/lib/expenses";
+import { allocatedByExpense, paidByLine, suggestCategory } from "@/lib/payments";
 import { buildActivity, groupByMonth, nextOpenTask, type ProjectView } from "@/lib/activity";
 import { createClient } from "@/lib/supabase/client";
-import type { Expense, ExpenseCategory, PricingItemType, PricingLine, PricingProduct, Project, ProjectFxRate, TaskContext } from "@/lib/types";
+import type { Expense, ExpenseAllocation, ExpenseCategory, PaymentAccount, PricingItemType, PricingLine, PricingProduct, Project, ProjectFxRate, TaskContext } from "@/lib/types";
 import { ProjectBadges } from "./project-badges";
 import { ProjectOverview } from "./project-overview";
 import { AddMenu, EmptyList, ExpenseRow, MonthHeading, QuoteRow, TaskRow, ViewChips, type AddChoice } from "./project-activity";
@@ -36,7 +37,13 @@ export type PricingProps = {
   lockedRates: ProjectFxRate[];
   latest: LatestRatesProp;
   detailNames: Record<string, string[]>;
+  /** How the project's payments are split across its quote lines */
+  allocations: ExpenseAllocation[];
+  accounts: PaymentAccount[];
 };
+
+/** What the expense sheet is open for: a new expense, a payment for quote lines, or editing one. */
+type ExpenseOpen = { expense?: Expense; prefill?: ExpensePrefill; title?: string };
 
 export function ProjectDetail({
   project,
@@ -59,7 +66,7 @@ export function ProjectDetail({
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [draft, setDraft] = useState<NewTaskDraft | null>(null);
   const [lineOpen, setLineOpen] = useState<PricingLine | "new" | null>(null);
-  const [expenseOpen, setExpenseOpen] = useState<Expense | "new" | null>(null);
+  const [expenseOpen, setExpenseOpen] = useState<ExpenseOpen | null>(null);
   const [editing, setEditing] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -88,8 +95,56 @@ export function ProjectDetail({
   const { vendors, designers } = context;
   const today = todayISO();
   const risk = assessProjectRisk(project, tasks, today);
-  const priced = projectPricing(project, pricing.lines, pricing.lockedRates);
+  const paid = paidByLine(pricing.allocations);
+  const onQuote = allocatedByExpense(pricing.allocations);
+  const priced = projectPricing(project, pricing.lines, pricing.lockedRates, paid);
   const names = pricingNames(pricing.itemTypes, pricing.products, vendors, designers);
+  const lineLabel = (l: PricingLine) => [names.provider(l), names.typeName(l), names.detail(l)].filter(Boolean).join(" · ");
+  const quoteForPayments: QuoteForPayments = { lines: pricing.lines, allocations: pricing.allocations, label: lineLabel, agreedOf: priced.agreedOf };
+  const unlinkedExpenses = expenses.filter((e) => !onQuote[e.id]).length;
+
+  /** A payment for one line, prefilled with what is left on it. */
+  function addPayment(line: PricingLine) {
+    const left = priced.states[line.id]?.left ?? 0;
+    setExpenseOpen({
+      title: `Pay ${names.provider(line) ?? "for this line"}`,
+      prefill: {
+        payee: payeeValue(line.vendor_id, line.designer_id) || undefined,
+        categoryId: suggestCategory(names.typeName(line), categories)?.id ?? null,
+        amount: left > 0 ? left : undefined,
+        split: { [line.id]: left > 0 ? left : 0 },
+      },
+    });
+  }
+
+  /** One transfer to a vendor covering all their lines with something left to pay. */
+  function payVendor(payee: string) {
+    const lines = pricing.lines.filter((l) => payeeValue(l.vendor_id, l.designer_id) === payee && (priced.states[l.id]?.left ?? 0) > 0);
+    const split = Object.fromEntries(lines.map((l) => [l.id, priced.states[l.id].left]));
+    const amount = Object.values(split).reduce((sum, v) => sum + Math.round(v * 100), 0) / 100;
+    const types = [...new Set(lines.map((l) => names.typeName(l)))];
+    setExpenseOpen({
+      title: `Pay ${names.provider(lines[0]) ?? "vendor"}`,
+      prefill: { payee, amount: amount || undefined, split, categoryId: types.length === 1 ? (suggestCategory(types[0], categories)?.id ?? null) : null },
+    });
+  }
+
+  /** Adds a line to an existing expense's split, with as much as fits. */
+  function linkExpense(line: PricingLine, expense: Expense) {
+    const free = Math.round((Number(expense.amount) - (onQuote[expense.id] ?? 0)) * 100) / 100;
+    const left = priced.states[line.id]?.left ?? 0;
+    setExpenseOpen({ expense, title: "Link to quote line", prefill: { split: { [line.id]: left > 0 ? Math.min(left, free) : free } } });
+  }
+
+  // Vendors and designers with something left to pay on their lines.
+  const toPay = [...new Set(pricing.lines.map((l) => payeeValue(l.vendor_id, l.designer_id)).filter(Boolean))]
+    .map((key) => ({
+      key,
+      name: payeeLabel(key, vendors, designers),
+      left: pricing.lines.filter((l) => payeeValue(l.vendor_id, l.designer_id) === key).reduce((sum, l) => sum + (priced.states[l.id]?.left ?? 0), 0),
+    }))
+    .filter((p) => p.left > 0)
+    .sort((a, b) => a.name.localeCompare(b.name));
   const spent = totalOf(expenses);
   const activity = buildActivity(tasks, pricing.lines, expenses);
   const counts = { all: activity.length, tasks: tasks.length, quote: pricing.lines.length, expenses: expenses.length };
@@ -108,7 +163,7 @@ export function ProjectDetail({
   function add(choice: AddChoice) {
     if (choice === "task" || choice === "milestone") setDraft({ kind: choice, projectId: project.id });
     else if (choice === "quote") setLineOpen("new");
-    else setExpenseOpen("new");
+    else setExpenseOpen({});
   }
 
   function togglePicked(id: string) {
@@ -128,7 +183,6 @@ export function ProjectDetail({
   async function deletePicked() {
     const ids = [...picked];
     if (ids.length === 0) return;
-    const linked = expenses.filter((e) => e.task_id && picked.has(e.task_id)).length;
     const ok = await confirm({
       title: `Delete ${ids.length} item${ids.length === 1 ? "" : "s"}?`,
       message: (
@@ -138,7 +192,6 @@ export function ProjectDetail({
             .map((t) => t.title)
             .join(", ")}{" "}
           will be removed from this project, with their dates, assignments and notes.
-          {linked > 0 ? ` ${linked} linked expense${linked === 1 ? " stays" : "s stay"} on the project, no longer linked to a task.` : ""}
         </>
       ),
       choices: [{ value: "delete", label: `Delete ${ids.length}`, variant: "danger" }],
@@ -179,7 +232,6 @@ export function ProjectDetail({
       today={today}
       vendors={vendors}
       designers={designers}
-      expenses={expenses}
       showTag={showTag}
       selecting={selecting}
       picked={picked.has(task.id)}
@@ -189,7 +241,7 @@ export function ProjectDetail({
     />
   );
   const expenseRow = (e: Expense, showTag: boolean) => (
-    <ExpenseRow key={e.id} expense={e} categories={categories} tasks={tasks} vendors={vendors} designers={designers} showTag={showTag} onOpen={() => setExpenseOpen(e)} />
+    <ExpenseRow key={e.id} expense={e} categories={categories} vendors={vendors} designers={designers} onQuote={onQuote[e.id]} showTag={showTag} onOpen={() => setExpenseOpen({ expense: e })} />
   );
 
   // Expense filters only list what this project actually has.
@@ -214,9 +266,28 @@ export function ProjectDetail({
         </>
       )
     ) : view === "quote" ? (
-      <Button variant="primary" onClick={() => add("quote")}>
-        + Add line
-      </Button>
+      <>
+        {toPay.length > 0 ? (
+          <Select
+            aria-label="Pay a vendor"
+            value=""
+            onChange={(e) => {
+              if (e.target.value) payVendor(e.target.value);
+            }}
+            className="min-h-11 w-auto! max-w-64 text-sm font-semibold"
+          >
+            <option value="">Pay a vendor…</option>
+            {toPay.map((p) => (
+              <option key={p.key} value={p.key}>
+                {p.name} · {formatMoney(p.left)} left
+              </option>
+            ))}
+          </Select>
+        ) : null}
+        <Button variant="primary" onClick={() => add("quote")}>
+          + Add line
+        </Button>
+      </>
     ) : (
       <Button variant="primary" onClick={() => add("expense")}>
         + Add expense
@@ -290,7 +361,15 @@ export function ProjectDetail({
                   ) : item.kind === "expense" ? (
                     expenseRow(item.expense, true)
                   ) : (
-                    <QuoteRow key={item.id} line={item.line} locked={priced.locked} currency={priced.currency} names={names} onOpen={() => setLineOpen(item.line)} />
+                    <QuoteRow
+                      key={item.id}
+                      line={item.line}
+                      locked={priced.locked}
+                      currency={priced.currency}
+                      names={names}
+                      paid={paid[item.line.id]}
+                      onOpen={() => setLineOpen(item.line)}
+                    />
                   ),
                 ),
               ])}
@@ -328,7 +407,7 @@ export function ProjectDetail({
 
       {view === "quote" ? (
         <>
-          <PricingTools project={project} lines={pricing.lines} lockedRates={pricing.lockedRates} latest={pricing.latest} />
+          <PricingTools project={project} lines={pricing.lines} lockedRates={pricing.lockedRates} latest={pricing.latest} paid={paid} />
           <div className="mb-3 hidden md:block">
             <div role="group" aria-label="Show quote as" className="inline-flex rounded-full bg-accent-soft/70 p-1">
               {(["sheet", "list"] as const).map((m) => (
@@ -354,6 +433,7 @@ export function ProjectDetail({
               vendors={vendors}
               designers={designers}
               locked={priced.locked}
+              paid={paid}
               onOpenDetails={setLineOpen}
             />
           </div>
@@ -361,10 +441,18 @@ export function ProjectDetail({
             {pricing.lines.length === 0 ? (
               <EmptyList>No pricing yet. Add a line for each fabric, design, sample, production run or courier you’re quoting.</EmptyList>
             ) : (
-              <PricingLinesTable lines={pricing.lines} locked={priced.locked} currency={priced.currency} names={names} onOpen={setLineOpen} />
+              <PricingLinesTable lines={pricing.lines} locked={priced.locked} currency={priced.currency} names={names} paid={paid} onOpen={setLineOpen} />
             )}
           </div>
-          <QuoteTotals project={project} lines={pricing.lines} lockedRates={pricing.lockedRates} latest={pricing.latest} names={names} />
+          <QuoteTotals project={project} lines={pricing.lines} lockedRates={pricing.lockedRates} latest={pricing.latest} names={names} paid={paid} />
+          {pricing.lines.length > 0 && unlinkedExpenses > 0 ? (
+            <p className="mt-2 text-xs text-muted">
+              {unlinkedExpenses} expense{unlinkedExpenses === 1 ? "" : "s"} for this project {unlinkedExpenses === 1 ? "isn’t" : "aren’t"} linked to a quote line.{" "}
+              <button type="button" onClick={() => setView("expenses")} className="font-semibold text-accent hover:underline">
+                See expenses
+              </button>
+            </p>
+          ) : null}
           <p className="mt-2 text-xs text-muted">Only you can see pricing and margins.</p>
         </>
       ) : null}
@@ -452,16 +540,24 @@ export function ProjectDetail({
         latest={pricing.latest?.rates ?? null}
         vendors={vendors}
         designers={designers}
+        expenses={expenses}
+        allocations={pricing.allocations}
+        onAddPayment={addPayment}
+        onOpenExpense={(e) => setExpenseOpen({ expense: e })}
+        onLinkExpense={linkExpense}
       />
       <ExpenseSheet
         open={expenseOpen !== null}
         onClose={() => setExpenseOpen(null)}
         projectId={project.id}
-        expense={expenseOpen && expenseOpen !== "new" ? expenseOpen : undefined}
-        tasks={tasks}
+        expense={expenseOpen?.expense}
+        prefill={expenseOpen?.prefill}
+        title={expenseOpen?.title}
         categories={categories}
         vendors={vendors}
         designers={designers}
+        accounts={pricing.accounts}
+        quote={pricing.lines.length > 0 ? quoteForPayments : null}
       />
       <Sheet open={editing} onClose={() => setEditing(false)} title="Edit project">
         {editing ? <EditProjectForm project={project} onClose={() => setEditing(false)} /> : null}

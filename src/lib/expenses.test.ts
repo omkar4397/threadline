@@ -71,7 +71,7 @@ describe("formatMoney", () => {
 });
 
 
-const e = (amount: number, spent_on: string, extra: Partial<{ category_id: string | null; vendor_id: string | null; designer_id: string | null; project_id: string }> = {}) => ({
+const e = (amount: number, spent_on: string, extra: Partial<{ category_id: string | null; vendor_id: string | null; designer_id: string | null; project_id: string; paid_from: string | null }> = {}) => ({
   amount,
   spent_on,
   category_id: null,
@@ -102,6 +102,12 @@ describe("filterExpenses", () => {
     expect(filterExpenses(list, { payee: "d:d1" }, cats).map((x) => x.amount)).toEqual([200]);
     expect(filterExpenses(list, { payee: "none" }, cats).map((x) => x.amount)).toEqual([300]);
     expect(filterExpenses(list, { projectIds: ["p2"] }, cats).map((x) => x.amount)).toEqual([200]);
+  });
+
+  it("filters by the account paid from, ignoring case", () => {
+    const paid = [e(100, "2026-10-01", { paid_from: "Sakshi" }), e(200, "2026-10-02", { paid_from: "Me" }), e(300, "2026-10-03")];
+    expect(filterExpenses(paid, { paidFrom: "sakshi" }, cats).map((x) => x.amount)).toEqual([100]);
+    expect(filterExpenses(paid, { paidFrom: "none" }, cats).map((x) => x.amount)).toEqual([300]);
   });
 });
 

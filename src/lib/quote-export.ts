@@ -6,8 +6,13 @@ export type ExportLine = {
   detail: string;
   quantity: string;
   pricing: string;
-  vendorRate: number;
+  /** null = actual-cost line (no agreed price) */
+  vendorRate: number | null;
   vendorTotal: number;
+  /** INR paid to vendors on this line */
+  paid: number;
+  /** "✓ paid", "₹2,500 left", "₹500 over", "₹3,000 paid so far" */
+  payStatus: string;
   /** null = client price not set */
   clientRate: number | null;
   clientTotal: number | null;
@@ -18,6 +23,7 @@ export type ExportLine = {
 
 export type ExportTotals = {
   vendorTotal: number;
+  paid: number;
   fee: number | null;
   feeInCurrency: number | null;
   quotedInr: number;
@@ -27,78 +33,47 @@ export type ExportTotals = {
   earnedPct: number | null;
 };
 
+type Column = {
+  head: string;
+  line: (l: ExportLine) => Cell;
+  fee?: (t: ExportTotals) => Cell;
+  total?: (t: ExportTotals) => Cell;
+  format?: string;
+  width: number;
+};
+
+const MONEY = "#,##0.00";
+const pct = (p: number | null) => (p === null ? null : Math.round(p * 1000) / 1000);
+
 /** The quote as sheet rows: header, one row per line, fee, totals, then notes. */
 export function quoteSheet(args: { title: string; currency: string; lines: ExportLine[]; totals: ExportTotals; notes: string[] }): SheetSpec {
   const { currency, lines, totals, notes } = args;
-  const foreign = currency !== "INR";
-  const cur = (cells: Cell[]) => (foreign ? cells : cells.filter((_, i) => i !== 10));
+  const columns: Column[] = [
+    { head: "Vendor / designer", line: (l) => l.vendor, fee: () => "Consulting fee", total: () => `Total · ${lines.length} line${lines.length === 1 ? "" : "s"}`, width: 24 },
+    { head: "Item", line: (l) => l.item, width: 16 },
+    { head: "Fabric / print / product", line: (l) => l.detail, width: 22 },
+    { head: "Quantity", line: (l) => l.quantity, width: 14 },
+    { head: "Pricing", line: (l) => l.pricing, width: 14 },
+    { head: "Vendor price ₹", line: (l) => l.vendorRate ?? "actual cost", format: MONEY, width: 14 },
+    { head: "Vendor total ₹", line: (l) => l.vendorTotal, total: (t) => t.vendorTotal, format: MONEY, width: 14 },
+    { head: "Paid ₹", line: (l) => l.paid, total: (t) => t.paid, format: MONEY, width: 13 },
+    { head: "Payment", line: (l) => l.payStatus, width: 18 },
+    { head: "Client price ₹", line: (l) => l.clientRate ?? "not set", format: MONEY, width: 14 },
+    { head: "Client total ₹", line: (l) => l.clientTotal, fee: (t) => t.fee, total: (t) => t.quotedInr, format: MONEY, width: 14 },
+    ...(currency !== "INR"
+      ? [{ head: `Client total ${currency}`, line: (l: ExportLine) => l.clientInCurrency, fee: (t: ExportTotals) => t.feeInCurrency, total: (t: ExportTotals) => t.quotedInCurrency, format: "#,##0", width: 16 }]
+      : []),
+    { head: "Margin ₹", line: (l) => l.margin, fee: (t) => t.fee, total: (t) => t.earned, format: MONEY, width: 13 },
+    { head: "Margin %", line: (l) => pct(l.marginPct), total: (t) => pct(t.earnedPct), format: "0%", width: 10 },
+  ];
 
-  const header = cur([
-    "Vendor / designer",
-    "Item",
-    "Fabric / print / product",
-    "Quantity",
-    "Pricing",
-    "Vendor price ₹",
-    "Vendor total ₹",
-    "Client price ₹",
-    "Client total ₹",
-    "Margin ₹",
-    `Client total ${currency}`,
-    "Margin %",
-  ]);
-  // Keep the margin columns last: move "Client total <currency>" before the margins.
-  const order = (cells: Cell[]) => (foreign ? [...cells.slice(0, 9), cells[10], cells[9], cells[11]] : cells);
-
-  const rows: Cell[][] = [order(header)];
-  for (const l of lines) {
-    rows.push(
-      order(
-        cur([
-          l.vendor,
-          l.item,
-          l.detail,
-          l.quantity,
-          l.pricing,
-          l.vendorRate,
-          l.vendorTotal,
-          l.clientRate ?? "not set",
-          l.clientTotal,
-          l.margin,
-          l.clientInCurrency,
-          l.marginPct === null ? null : Math.round(l.marginPct * 1000) / 1000,
-        ]),
-      ),
-    );
-  }
-  if (totals.fee !== null) {
-    rows.push(order(cur(["Consulting fee", "", "", "", "", null, null, null, totals.fee, totals.fee, totals.feeInCurrency, null])));
-  }
+  const rows: Cell[][] = [columns.map((c) => c.head)];
+  for (const l of lines) rows.push(columns.map((c) => c.line(l)));
+  if (totals.fee !== null) rows.push(columns.map((c) => (c.fee ? c.fee(totals) : null)));
   const totalRow = rows.length;
-  rows.push(
-    order(
-      cur([
-        `Total · ${lines.length} line${lines.length === 1 ? "" : "s"}`,
-        "",
-        "",
-        "",
-        "",
-        null,
-        totals.vendorTotal,
-        null,
-        totals.quotedInr,
-        totals.earned,
-        totals.quotedInCurrency,
-        totals.earnedPct === null ? null : Math.round(totals.earnedPct * 1000) / 1000,
-      ]),
-    ),
-  );
+  rows.push(columns.map((c) => (c.total ? c.total(totals) : null)));
   rows.push([]);
   for (const n of notes) rows.push([n]);
 
-  const money = "#,##0.00";
-  const formats = order(cur([undefined, undefined, undefined, undefined, undefined, money, money, money, money, money, "#,##0", "0%"])) as (string | undefined)[];
-  const widths = order(cur([24, 16, 18, 14, 14, 14, 14, 14, 14, 12, 16, 10])) as number[];
-
-  return { name: "Quote", rows, boldRows: [0, totalRow], widths, formats };
+  return { name: "Quote", rows, boldRows: [0, totalRow], widths: columns.map((c) => c.width), formats: columns.map((c) => c.format) };
 }

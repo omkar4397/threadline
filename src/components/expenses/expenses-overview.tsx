@@ -67,6 +67,7 @@ export function ExpensesOverview({
   const [projectId, setProjectId] = useState("");
   const [category, setCategory] = useState("");
   const [payee, setPayee] = useState("");
+  const [paidFrom, setPaidFrom] = useState("");
   const [hoverMonth, setHoverMonth] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
 
@@ -77,14 +78,16 @@ export function ExpensesOverview({
 
   const scopeProjectIds = projectId ? [projectId] : clientId ? projects.filter((p) => p.client_id === clientId).map((p) => p.id) : undefined;
   const base = { from: range.from, to: range.to, projectIds: scopeProjectIds };
-  const visible = filterExpenses(expenses, { ...base, category, payee }, categories);
+  const visible = filterExpenses(expenses, { ...base, category, payee, paidFrom }, categories);
+  // Accounts actually used, so old names still show after an account is renamed.
+  const accountNames = [...new Map(expenses.filter((e) => e.paid_from).map((e) => [e.paid_from!.toLowerCase(), e.paid_from!])).values()].sort((a, b) => a.localeCompare(b));
 
   // Each breakdown ignores its own filter so it can be used to switch between values.
-  const byCategory = totalsBy(filterExpenses(expenses, { ...base, payee }, categories), (e) => categoryKey(e, categories)).map((g) => ({
+  const byCategory = totalsBy(filterExpenses(expenses, { ...base, payee, paidFrom }, categories), (e) => categoryKey(e, categories)).map((g) => ({
     ...g,
     label: categoryLabel(g.key, categories),
   }));
-  const byPayee = totalsBy(filterExpenses(expenses, { ...base, category }, categories), payeeKey).map((g) => ({
+  const byPayee = totalsBy(filterExpenses(expenses, { ...base, category, paidFrom }, categories), payeeKey).map((g) => ({
     ...g,
     label: payeeLabel(g.key, vendors, designers),
     sublabel: payeeKind(g.key),
@@ -108,7 +111,7 @@ export function ExpensesOverview({
 
   const total = totalOf(visible);
   const topCategory = byCategory[0];
-  const filtered = Boolean(clientId || projectId || category || payee);
+  const filtered = Boolean(clientId || projectId || category || payee || paidFrom);
   const rows = showAll ? visible : visible.slice(0, 50);
 
   function clearFilters() {
@@ -116,17 +119,19 @@ export function ExpensesOverview({
     setProjectId("");
     setCategory("");
     setPayee("");
+    setPaidFrom("");
   }
 
   function downloadCsv() {
     const csv = toCsv([
-      ["Date", "Client", "Project", "Category", "Paid to", "Notes", "Amount (INR)"],
+      ["Date", "Client", "Project", "Category", "Paid to", "Paid from", "Notes", "Amount (INR)"],
       ...visible.map((e) => [
         e.spent_on,
         clientOf(e.project_id)?.name ?? "",
         projectById.get(e.project_id)?.name ?? "",
         categoryLabel(categoryKey(e, categories), categories),
         payeeKey(e) === "none" ? "" : payeeLabel(payeeKey(e), vendors, designers),
+        e.paid_from ?? "",
         e.description ?? "",
         Number(e.amount),
       ]),
@@ -228,6 +233,17 @@ export function ExpensesOverview({
           ) : null}
           <option value="none">No vendor or designer</option>
         </Select>
+        {accountNames.length > 0 ? (
+          <Select aria-label="Paid from" value={paidFrom} onChange={(e) => setPaidFrom(e.target.value)} className="w-full min-w-0 sm:w-44">
+            <option value="">Any account</option>
+            {accountNames.map((n) => (
+              <option key={n} value={n}>
+                From {n}
+              </option>
+            ))}
+            <option value="none">Account not set</option>
+          </Select>
+        ) : null}
         {filtered ? (
           <Button variant="ghost" onClick={clearFilters} className="col-span-2">
             Clear filters
@@ -334,6 +350,7 @@ export function ExpensesOverview({
                       <span className="block truncate text-xs text-muted">
                         {formatLong(e.spent_on)} · {projectById.get(e.project_id)?.name ?? "Deleted project"}
                         {payeeKey(e) === "none" ? "" : ` · ${payeeLabel(payeeKey(e), vendors, designers)}`}
+                        {e.paid_from ? ` · from ${e.paid_from}` : ""}
                       </span>
                     </span>
                     <span className="shrink-0 text-sm font-semibold tabular-nums">{formatMoney(Number(e.amount))}</span>
@@ -366,7 +383,10 @@ export function ExpensesOverview({
                         {categoryLabel(categoryKey(e, categories), categories)}
                         {e.description ? <span className="block max-w-xs truncate text-xs text-muted">{e.description}</span> : null}
                       </td>
-                      <td className="px-4 py-2.5 text-stone-600">{payeeKey(e) === "none" ? "—" : payeeLabel(payeeKey(e), vendors, designers)}</td>
+                      <td className="px-4 py-2.5 text-stone-600">
+                        {payeeKey(e) === "none" ? "—" : payeeLabel(payeeKey(e), vendors, designers)}
+                        {e.paid_from ? <span className="block text-xs text-muted">from {e.paid_from}</span> : null}
+                      </td>
                       <td className="px-4 py-2.5 text-right font-semibold whitespace-nowrap tabular-nums">{formatMoney(Number(e.amount))}</td>
                     </tr>
                   ))}

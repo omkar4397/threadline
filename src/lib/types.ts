@@ -12,6 +12,8 @@ export type PricingItemType = Row<"pricing_item_types">;
 export type PricingProduct = Row<"pricing_products">;
 export type PricingLine = Row<"pricing_lines">;
 export type ProjectFxRate = Row<"project_fx_rates">;
+export type ExpenseAllocation = Row<"expense_allocations">;
+export type PaymentAccount = Row<"payment_accounts">;
 
 /** Lookups the task editor needs, passed from server pages to client components. */
 export type TaskContext = {

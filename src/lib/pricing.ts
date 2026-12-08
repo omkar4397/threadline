@@ -4,6 +4,7 @@ import type { Enum } from "@/lib/database.types";
 export type PricingUnit = Enum<"pricing_unit">;
 export type PricingDetail = Enum<"pricing_detail">;
 export type PricingBasis = Enum<"pricing_basis">;
+export type PricingCostBasis = Enum<"pricing_cost_basis">;
 
 export const PRICING_UNITS: PricingUnit[] = ["metre", "piece", "design", "shipment", "set", "kg", "flat"];
 
@@ -52,7 +53,16 @@ export type LineLike = {
   client_currency: string;
   /** "total": the rates are lump sums for the whole quantity. Defaults to per unit. */
   price_basis?: PricingBasis;
+  /** "actual": the cost is whatever has been paid (courier and similar), not an agreed price. */
+  cost_basis?: PricingCostBasis;
+  /** Actual-cost lines: no more payments expected. */
+  done?: boolean;
 };
+
+/** An actual-cost line: its vendor cost is what has been paid so far. */
+export function isActual(line: Pick<LineLike, "cost_basis">) {
+  return line.cost_basis === "actual";
+}
 
 /** Flat amounts and lump sums are totals already; otherwise the rates are per unit. */
 export function billedQuantity(line: Pick<LineLike, "quantity" | "unit" | "price_basis">) {
@@ -79,7 +89,7 @@ export function toClientCurrency(inr: number, currency: string, rates: RateMap |
 }
 
 export type LineFigures = {
-  /** INR */
+  /** INR: the agreed vendor total, or for actual-cost lines what has been paid */
   vendorTotal: number;
   /** Client total in INR; null when the client price is not set (or can't be converted) */
   clientInr: number | null;
@@ -93,11 +103,17 @@ export type LineFigures = {
   unpriced: boolean;
   /** An old foreign price whose currency has no rate */
   missingRate: string | null;
+  /** Actual-cost line */
+  actual: boolean;
+  /** Actual-cost line still being paid: its cost and margin are "so far" */
+  soFar: boolean;
 };
 
-export function lineFigures(line: LineLike, rates: RateMap | null | undefined, currency = "INR"): LineFigures {
+/** `paid` (INR) only matters for actual-cost lines, whose cost is what has been paid. */
+export function lineFigures(line: LineLike, rates: RateMap | null | undefined, currency = "INR", paid = 0): LineFigures {
   const qty = billedQuantity(line);
-  const vendorTotal = round2(qty * Number(line.vendor_rate));
+  const actual = isActual(line);
+  const vendorTotal = actual ? round2(paid) : round2(qty * Number(line.vendor_rate));
   const rate = clientRateInr(line, rates);
   const clientInr = rate === null || rate === undefined ? null : round2(qty * rate);
   const margin = clientInr === null ? null : round2(clientInr - vendorTotal);
@@ -109,6 +125,8 @@ export function lineFigures(line: LineLike, rates: RateMap | null | undefined, c
     marginPct: margin === null || !clientInr ? null : margin / clientInr,
     unpriced: rate === null,
     missingRate: rate === undefined ? line.client_currency : null,
+    actual,
+    soFar: actual && !line.done,
   };
 }
 
@@ -141,18 +159,29 @@ export type PricingSummary = {
   lines: number;
   /** Currencies used without a known rate */
   missingRates: string[];
+  /** Actual-cost lines not marked done: their earnings are "so far" */
+  openActual: number;
 };
 
-export function pricingSummary(lines: LineLike[], fee: FeeLike | null, rates: RateMap | null | undefined, currency = "INR"): PricingSummary {
+export function pricingSummary<L extends LineLike>(
+  lines: L[],
+  fee: FeeLike | null,
+  rates: RateMap | null | undefined,
+  currency = "INR",
+  /** What has been paid on a line (INR); used for actual-cost lines. */
+  paidOf: (line: L) => number = () => 0,
+): PricingSummary {
   const missing = new Set<string>();
   let clientInr = 0;
   let inCurrency: number | null = 0;
   let vendorTotal = 0;
   let serviceMargin = 0;
   let unpriced = 0;
+  let openActual = 0;
 
   for (const line of lines) {
-    const f = lineFigures(line, rates, currency);
+    const f = lineFigures(line, rates, currency, paidOf(line));
+    if (f.soFar) openActual += 1;
     vendorTotal += f.vendorTotal;
     if (f.unpriced) unpriced += 1;
     if (f.missingRate) missing.add(f.missingRate);
@@ -192,6 +221,7 @@ export function pricingSummary(lines: LineLike[], fee: FeeLike | null, rates: Ra
     unpriced,
     lines: lines.length,
     missingRates: [...missing].sort(),
+    openActual,
   };
 }
 

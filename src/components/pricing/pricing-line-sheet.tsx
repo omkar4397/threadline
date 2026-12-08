@@ -9,11 +9,13 @@ import { Combobox } from "@/components/ui/combobox";
 import { useConfirm } from "@/components/ui/confirm";
 import { useToast } from "@/components/ui/toast";
 import { deleteRow, insertRow, updateRow } from "@/lib/mutations";
-import { findCategoryByName } from "@/lib/expenses";
+import { findCategoryByName, formatMoney } from "@/lib/expenses";
+import { formatShort } from "@/lib/dates";
+import { allocatedByExpense, paidShare, payState, payStateLabel, type AllocationLike } from "@/lib/payments";
 import { formatCurrency, type RateMap } from "@/lib/fx";
 import { clientRateInr, DETAIL_LABEL, detailLabel, formatPct, lineFigures, PRICING_UNITS, UNIT_LABEL, type PricingDetail, type PricingUnit } from "@/lib/pricing";
 import { errorMessage } from "@/lib/form";
-import type { Designer, PricingItemType, PricingLine, PricingProduct, Vendor } from "@/lib/types";
+import type { Designer, Expense, PricingItemType, PricingLine, PricingProduct, Vendor } from "@/lib/types";
 import { ensureLockedRate } from "./rate-lock";
 
 const NEW = "__new";
@@ -32,6 +34,12 @@ export type PricingLineSheetProps = {
   latest: RateMap | null;
   vendors: Vendor[];
   designers: Designer[];
+  /** The project's expenses and how they are split across quote lines. */
+  expenses: Expense[];
+  allocations: AllocationLike[];
+  onAddPayment: (line: PricingLine) => void;
+  onOpenExpense: (expense: Expense) => void;
+  onLinkExpense: (line: PricingLine, expense: Expense) => void;
 };
 
 export function PricingLineSheet(props: PricingLineSheetProps) {
@@ -47,7 +55,8 @@ function num(value: string) {
   return Number.isFinite(n) ? n : NaN;
 }
 
-function LineForm({ onClose, projectId, line, currency, itemTypes, products, detailNames, locked, latest, vendors, designers }: PricingLineSheetProps) {
+function LineForm(props: PricingLineSheetProps) {
+  const { onClose, projectId, line, currency, itemTypes, products, detailNames, locked, latest, vendors, designers, allocations } = props;
   const router = useRouter();
   const toast = useToast();
   const confirm = useConfirm();
@@ -65,6 +74,10 @@ function LineForm({ onClose, projectId, line, currency, itemTypes, products, det
   const [clientRate, setClientRate] = useState(startRate === null || startRate === undefined ? "" : String(startRate));
   const [basis, setBasis] = useState<"unit" | "total">(line?.price_basis ?? "unit");
   const [provider, setProvider] = useState(line?.vendor_id ? `v:${line.vendor_id}` : line?.designer_id ? `d:${line.designer_id}` : "");
+  const [costBasis, setCostBasis] = useState<"agreed" | "actual">(line?.cost_basis ?? itemTypes[0]?.cost_basis ?? "agreed");
+  const [done, setDone] = useState(line?.done ?? false);
+  const actual = costBasis === "actual";
+  const paidSoFar = line ? allocations.filter((a) => a.pricing_line_id === line.id).reduce((sum, a) => sum + Math.round(Number(a.amount) * 100), 0) / 100 : 0;
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -78,6 +91,8 @@ function LineForm({ onClose, projectId, line, currency, itemTypes, products, det
     setTypeId(id);
     const t = itemTypes.find((x) => x.id === id);
     if (t && t.detail !== "product") setUnit(t.default_unit);
+    // New lines follow the item type: courier lines are usually paid at actual cost.
+    if (t && !line) setCostBasis(t.cost_basis);
     if (id === NEW) setUnit(newType.unit);
   }
 
@@ -89,16 +104,17 @@ function LineForm({ onClose, projectId, line, currency, itemTypes, products, det
   }
 
   const qty = isFlat ? 1 : num(quantity);
-  const vRate = num(vendorRate || "0");
+  const vRate = actual ? 0 : num(vendorRate || "0");
   const clientEmpty = clientRate.trim() === "";
   const cRate = clientEmpty ? null : num(clientRate);
   const rates: RateMap = { ...(latest ?? {}), ...locked };
   const valid = qty > 0 && vRate >= 0 && (cRate === null || cRate >= 0);
   const preview = valid
     ? lineFigures(
-        { quantity: qty, unit, vendor_rate: vRate, client_rate: 0, client_currency: "INR", client_rate_inr: cRate, price_basis: lumpSum ? "total" : "unit" },
+        { quantity: qty, unit, vendor_rate: vRate, client_rate: 0, client_currency: "INR", client_rate_inr: cRate, price_basis: lumpSum ? "total" : "unit", cost_basis: costBasis, done },
         rates,
         currency,
+        paidSoFar,
       )
     : null;
   const unitWord = isFlat ? "" : lumpSum ? `, lump sum for all ${UNIT_LABEL[unit].many}` : ` ${UNIT_LABEL[unit].per}`;
@@ -141,7 +157,9 @@ function LineForm({ onClose, projectId, line, currency, itemTypes, products, det
         quantity: qty,
         unit,
         price_basis: lumpSum ? ("total" as const) : ("unit" as const),
-        vendor_rate: vRate,
+        vendor_rate: actual ? Number(line?.vendor_rate ?? 0) : vRate,
+        cost_basis: costBasis,
+        done: actual && done,
         client_rate_inr: cRate,
         // Clears any price entered the old way, in a foreign currency.
         client_rate: 0,
@@ -164,7 +182,9 @@ function LineForm({ onClose, projectId, line, currency, itemTypes, products, det
     if (!line) return;
     const ok = await confirm({
       title: "Delete this line?",
-      message: "It will be removed from this project’s pricing.",
+      message: paidSoFar > 0
+        ? `It will be removed from this project’s pricing. The ${formatMoney(paidSoFar)} paid on it stays in Expenses, no longer linked to a quote line.`
+        : "It will be removed from this project’s pricing.",
       choices: [{ value: "delete", label: "Delete line", variant: "danger" }],
     });
     if (!ok) return;
@@ -180,6 +200,7 @@ function LineForm({ onClose, projectId, line, currency, itemTypes, products, det
 
   return (
     <form onSubmit={onSubmit} className="space-y-4">
+      {line ? <LinePayments {...props} line={line} actual={actual} done={done} paidSoFar={paidSoFar} agreed={preview?.vendorTotal ?? 0} /> : null}
       <Field label="Item">
         <Select value={typeId} onChange={(e) => chooseType(e.target.value)}>
           {itemTypes.map((t) => (
@@ -315,9 +336,41 @@ function LineForm({ onClose, projectId, line, currency, itemTypes, products, det
         </fieldset>
       )}
 
-      <Field label={`Vendor price${unitWord} (₹)`} hint="What the vendor, designer or shipper agreed with you.">
-        <Input inputMode="decimal" value={vendorRate} onChange={(e) => setVendorRate(e.target.value)} placeholder="0" required />
-      </Field>
+      <fieldset>
+        <legend className="mb-1.5 text-sm font-medium">Vendor cost</legend>
+        <div className="grid grid-cols-2 gap-1 rounded-full bg-accent-soft/70 p-1">
+          {(["agreed", "actual"] as const).map((b) => (
+            <button
+              key={b}
+              type="button"
+              aria-pressed={costBasis === b}
+              onClick={() => setCostBasis(b)}
+              className={`min-h-10 rounded-full px-2 text-sm ${costBasis === b ? "bg-surface font-semibold shadow-soft" : "text-stone-500"}`}
+            >
+              {b === "agreed" ? "Agreed price" : "Actual cost"}
+            </button>
+          ))}
+        </div>
+        <p className="mt-1 text-xs text-muted">
+          {actual
+            ? "For courier and similar: the cost is whatever you pay, to any number of shippers. You earn the client price minus what’s been paid."
+            : "A price agreed with the vendor or designer. Payments are checked against it."}
+        </p>
+      </fieldset>
+
+      {actual ? (
+        <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-2xl bg-stone-50 px-4 text-sm">
+          <input type="checkbox" checked={done} onChange={(e) => setDone(e.target.checked)} className="size-4 accent-accent" />
+          <span>
+            All paid, no more payments expected
+            <span className="block text-xs text-muted">Until then its earning shows as “so far”.</span>
+          </span>
+        </label>
+      ) : (
+        <Field label={`Vendor price${unitWord} (₹)`} hint="What the vendor, designer or shipper agreed with you.">
+          <Input inputMode="decimal" value={vendorRate} onChange={(e) => setVendorRate(e.target.value)} placeholder="0" required />
+        </Field>
+      )}
 
       <Field
         label={`Client price${unitWord} (₹)`}
@@ -359,7 +412,7 @@ function LineForm({ onClose, projectId, line, currency, itemTypes, products, det
       {preview ? (
         <dl className="grid grid-cols-3 gap-2 rounded-3xl bg-accent-soft/60 p-4 text-sm">
           <div>
-            <dt className="text-xs text-muted">Vendor total</dt>
+            <dt className="text-xs text-muted">{actual ? "Paid so far" : "Vendor total"}</dt>
             <dd className="font-semibold tabular-nums">{formatCurrency(preview.vendorTotal, "INR")}</dd>
           </div>
           <div>
@@ -372,7 +425,7 @@ function LineForm({ onClose, projectId, line, currency, itemTypes, products, det
             <dd className={`font-semibold tabular-nums ${preview.margin !== null && preview.margin < 0 ? "text-risk" : ""}`}>
               {preview.margin === null ? "–" : formatCurrency(preview.margin, "INR")}
             </dd>
-            <dd className="text-xs text-muted">{formatPct(preview.marginPct)}</dd>
+            <dd className="text-xs text-muted">{preview.soFar && preview.margin !== null ? "so far" : formatPct(preview.marginPct)}</dd>
           </div>
         </dl>
       ) : null}
@@ -387,5 +440,118 @@ function LineForm({ onClose, projectId, line, currency, itemTypes, products, det
         </button>
       ) : null}
     </form>
+  );
+}
+
+/** Payments on an existing line: paid / left, each payment, and ways to add one. */
+function LinePayments({
+  line,
+  actual,
+  done,
+  paidSoFar,
+  agreed,
+  expenses,
+  allocations,
+  vendors,
+  designers,
+  onClose,
+  onAddPayment,
+  onOpenExpense,
+  onLinkExpense,
+}: PricingLineSheetProps & { line: PricingLine; actual: boolean; done: boolean; paidSoFar: number; agreed: number }) {
+  const state = payState(agreed, paidSoFar, actual, done);
+  const share = paidShare(state);
+  const mine = allocations.filter((a) => a.pricing_line_id === line.id);
+  const onLines = allocatedByExpense(allocations);
+  const payeeOf = (e: Expense) => vendors.find((v) => v.id === e.vendor_id)?.name ?? designers.find((d) => d.id === e.designer_id)?.name;
+  const sameVendor = (e: Expense) => (line.vendor_id && e.vendor_id === line.vendor_id) || (line.designer_id && e.designer_id === line.designer_id);
+  // Expenses with some amount not yet on a quote line, and not already on this one.
+  const linkable = expenses
+    .filter((e) => !mine.some((a) => a.expense_id === e.id) && Number(e.amount) - (onLines[e.id] ?? 0) > 0.004)
+    .sort((a, b) => Number(Boolean(sameVendor(b))) - Number(Boolean(sameVendor(a))) || b.spent_on.localeCompare(a.spent_on));
+
+  return (
+    <section className="rounded-3xl bg-stone-50 p-4">
+      <div className="flex items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold">Payments</h3>
+        <span className={`text-sm font-semibold ${state.kind === "over" ? "text-risk" : state.kind === "paid" ? "text-emerald-700" : "text-muted"}`}>
+          {state.kind === "actual" ? (state.paid ? `${formatMoney(state.paid)} paid${done ? " · done" : " so far"}` : "nothing paid yet") : state.kind === "nothing" ? "" : payStateLabel(state)}
+        </span>
+      </div>
+      {share !== null ? (
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-stone-200" aria-hidden>
+          <div className={`h-full rounded-full ${state.kind === "over" ? "bg-risk" : "bg-emerald-600"}`} style={{ width: `${Math.round(share * 100)}%` }} />
+        </div>
+      ) : null}
+      {state.kind !== "actual" && state.kind !== "nothing" ? (
+        <p className="mt-1 text-xs text-muted tabular-nums">
+          {formatMoney(state.paid)} paid of {formatMoney(agreed)} agreed
+        </p>
+      ) : null}
+      {mine.length > 0 ? (
+        <ul className="mt-2 divide-y divide-line">
+          {mine.map((a) => {
+            const e = expenses.find((x) => x.id === a.expense_id);
+            if (!e) return null;
+            const split = Number(e.amount) !== Number(a.amount);
+            return (
+              <li key={a.expense_id}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenExpense(e);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 py-2 text-left text-sm hover:text-accent"
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate">
+                      {formatShort(e.spent_on)} · {payeeOf(e) ?? "no payee"}
+                    </span>
+                    <span className="block truncate text-xs text-muted">
+                      {e.paid_from ? `from ${e.paid_from}` : "account not set"}
+                      {split ? ` · part of ${formatMoney(Number(e.amount))}` : ""}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-semibold tabular-nums">{formatMoney(Number(a.amount))}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <Button
+          variant="primary"
+          onClick={() => {
+            onClose();
+            onAddPayment(line);
+          }}
+        >
+          + Add payment
+        </Button>
+        {linkable.length > 0 ? (
+          <Select
+            aria-label="Link an existing expense"
+            value=""
+            onChange={(ev) => {
+              const e = linkable.find((x) => x.id === ev.target.value);
+              if (!e) return;
+              onClose();
+              onLinkExpense(line, e);
+            }}
+            className="min-h-11 w-auto! min-w-0 flex-1 text-sm"
+          >
+            <option value="">Link an existing expense…</option>
+            {linkable.map((e) => (
+              <option key={e.id} value={e.id}>
+                {formatShort(e.spent_on)} · {payeeOf(e) ?? "no payee"} · {formatMoney(Number(e.amount) - (onLines[e.id] ?? 0))}
+                {onLines[e.id] ? " not on the quote" : ""}
+              </option>
+            ))}
+          </Select>
+        ) : null}
+      </div>
+    </section>
   );
 }

@@ -11,7 +11,6 @@ import { Field, FormError, Input, Select, Textarea } from "@/components/ui/field
 import { Combobox } from "@/components/ui/combobox";
 import { deleteRow } from "@/lib/mutations";
 import { errorMessage } from "@/lib/form";
-import { formatMoney, totalOf } from "@/lib/expenses";
 import { addDays, diffDays, durationDays, formatLong, todayISO } from "@/lib/dates";
 import { assigneeColumns, assigneeKey, suggestedLeadDays } from "@/lib/scheduling";
 import { STATUS_COLOR, TASK_STATUSES, TASK_STATUS_LABEL, VENDOR_TYPE_LABEL } from "@/lib/labels";
@@ -74,7 +73,6 @@ function TaskEditor({ task, draft, context, onClose }: { task: Task | null; draf
   const duration = datesValid ? durationDays(start, effectiveEnd) : null;
   const lead = isMilestone ? null : suggestedLeadDays(vendor, designer);
   const showLeadHint = lead !== null && datesValid && lead !== duration;
-  const linkedExpenses = task ? (context.expenses ?? []).filter((e) => e.task_id === task.id) : [];
 
   const values = useMemo(
     () => ({
@@ -124,9 +122,7 @@ function TaskEditor({ task, draft, context, onClose }: { task: Task | null; draf
     if (!task) return;
     const ok = await confirm({
       title: `Delete “${task.title}”?`,
-      message: `This removes it from ${project?.name ?? "the project"}.${
-        linkedExpenses.length ? ` Its ${linkedExpenses.length} expense${linkedExpenses.length === 1 ? " stays" : "s stay"} on the project, no longer linked to a task.` : ""
-      }`,
+      message: `This removes it from ${project?.name ?? "the project"}.`,
       choices: [{ value: "delete", label: "Delete", variant: "danger" }],
     });
     if (!ok) return;
@@ -281,15 +277,6 @@ function TaskEditor({ task, draft, context, onClose }: { task: Task | null; draf
       <Field label="Notes">
         <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} />
       </Field>
-
-      {linkedExpenses.length > 0 && project ? (
-        <p className="rounded-2xl bg-stone-100 px-3 py-2 text-sm">
-          {formatMoney(totalOf(linkedExpenses))} spent on this task ({linkedExpenses.length} expense{linkedExpenses.length === 1 ? "" : "s"}).{" "}
-          <Link href={`/projects/${project.id}`} className="font-medium text-accent hover:underline">
-            See expenses
-          </Link>
-        </p>
-      ) : null}
 
       <FormError message={error} />
 

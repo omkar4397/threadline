@@ -8,8 +8,10 @@ import { deleteRow, insertRow, updateRow } from "@/lib/mutations";
 import { formatCurrency, type RateMap } from "@/lib/fx";
 import { clientRateInr, detailLabel, feeInr, formatPct, lineFigures, PRICING_UNITS, pricingSummary, toClientCurrency, UNIT_LABEL, type PricingUnit } from "@/lib/pricing";
 import { errorMessage } from "@/lib/form";
+import { formatMoney } from "@/lib/expenses";
+import { paidShare, payState } from "@/lib/payments";
 import type { Designer, PricingItemType, PricingLine, PricingProduct, Project, Vendor } from "@/lib/types";
-import { pricingNames, sortByVendor } from "./pricing-section";
+import { payText, pricingNames, sortByVendor, type PaidMap } from "./pricing-section";
 
 type SortKey = "vendor" | "item" | "client" | "vendorTotal" | "margin";
 
@@ -21,6 +23,8 @@ const TINT = {
   vendorHead: "bg-[#e8eef7]",
   earn: "bg-[#f3f8f2]",
   earnHead: "bg-[#e4efe2]",
+  paid: "bg-[#f7f4fa]",
+  paidHead: "bg-[#ebe4f3]",
 };
 
 const cellInput =
@@ -38,6 +42,7 @@ export function PricingSheet({
   vendors,
   designers,
   locked,
+  paid,
   onOpenDetails,
 }: {
   project: Project;
@@ -47,6 +52,8 @@ export function PricingSheet({
   vendors: Vendor[];
   designers: Designer[];
   locked: RateMap;
+  /** INR paid to vendors per line */
+  paid: PaidMap;
   onOpenDetails: (line: PricingLine) => void;
 }) {
   const router = useRouter();
@@ -59,10 +66,12 @@ export function PricingSheet({
   const foreign = currency !== "INR";
   const names = pricingNames(itemTypes, products, vendors, designers);
   const fee = { amount: project.consulting_fee === null ? null : Number(project.consulting_fee), currency: project.consulting_fee_currency };
-  const summary = pricingSummary(lines, fee, locked, currency);
+  const paidOf = (l: PricingLine) => paid[l.id] ?? 0;
+  const summary = pricingSummary(lines, fee, locked, currency, paidOf);
+  const paidTotal = lines.reduce((sum, l) => sum + Math.round(paidOf(l) * 100), 0) / 100;
   const feeValue = feeInr(fee, locked) ?? null;
 
-  const sorted = sortLines(lines, sort, names, locked, currency);
+  const sorted = sortLines(lines, sort, names, locked, currency, paidOf);
 
   // Focus the first cell of a line that was just added, once it's on screen.
   useEffect(() => {
@@ -84,6 +93,7 @@ export function PricingSheet({
         item_type_id: type.id,
         quantity: 1,
         unit: type.detail === "product" ? "piece" : type.default_unit,
+        cost_basis: type.cost_basis,
         vendor_rate: 0,
         client_rate: 0,
         client_currency: "INR",
@@ -141,6 +151,7 @@ export function PricingSheet({
             <th colSpan={2} className={`${head} ${TINT.vendorHead} text-center tracking-wide uppercase`}>
               Agreed with vendor
             </th>
+            <th className={`${head} ${TINT.paidHead} text-center tracking-wide uppercase`}>Paid</th>
             <th colSpan={2} className={`${head} ${TINT.earnHead} text-center tracking-wide uppercase`}>
               You earn
             </th>
@@ -158,6 +169,7 @@ export function PricingSheet({
             {foreign ? <th className={`${head} ${TINT.clientHead} text-right`}>Total {currency}</th> : null}
             <th className={`${head} ${TINT.vendorHead} text-right`}>Price ₹</th>
             <th className={`${head} ${TINT.vendorHead} text-right`}>{sortable("vendorTotal", "Total ₹", true)}</th>
+            <th className={`${head} ${TINT.paidHead} text-right`}>To vendor ₹</th>
             <th className={`${head} ${TINT.earnHead} text-right`}>{sortable("margin", "Margin ₹", true)}</th>
             <th className={`${head} ${TINT.earnHead} text-right`}>%</th>
             <th className={`${head} w-14`}>
@@ -177,6 +189,7 @@ export function PricingSheet({
               designers={designers}
               locked={locked}
               currency={currency}
+              paid={paidOf(line)}
               onOpenDetails={() => onOpenDetails(line)}
             />
           ))}
@@ -190,13 +203,14 @@ export function PricingSheet({
               {foreign ? <td className={`${calc} ${TINT.client}`}>{fmt(toClientCurrency(feeValue, currency, locked), currency)}</td> : null}
               <td className={`${calc} ${TINT.vendor}`} />
               <td className={`${calc} ${TINT.vendor}`} />
+              <td className={`${calc} ${TINT.paid}`} />
               <td className={`${calc} ${TINT.earn}`}>{formatCurrency(feeValue, "INR")}</td>
               <td className={`${calc} ${TINT.earn}`} />
               <td className="border border-line" />
             </tr>
           ) : null}
           <tr>
-            <td colSpan={foreign ? 14 : 13} className="border border-line p-0">
+            <td colSpan={foreign ? 15 : 14} className="border border-line p-0">
               <button
                 type="button"
                 onClick={addLine}
@@ -219,6 +233,7 @@ export function PricingSheet({
             {foreign ? <td className={`${calc} ${TINT.client} font-semibold text-ink`}>{fmt(summary.quotedInCurrency, currency)}</td> : null}
             <td className={`${calc} ${TINT.vendor}`} />
             <td className={`${calc} ${TINT.vendor} font-semibold text-ink`}>{formatCurrency(summary.vendorTotal, "INR")}</td>
+            <td className={`${calc} ${TINT.paid} font-semibold text-ink`}>{formatCurrency(paidTotal, "INR")}</td>
             <td className={`${calc} ${TINT.earn} font-semibold ${summary.earned < 0 ? "text-risk" : "text-ink"}`}>{formatCurrency(summary.earned, "INR")}</td>
             <td className={`${calc} ${TINT.earn} font-semibold text-ink`}>{formatPct(summary.earnedPct)}</td>
             <td className="border border-line" />
@@ -226,7 +241,8 @@ export function PricingSheet({
         </tfoot>
       </table>
       <p className="px-4 py-2 text-xs text-muted">
-        Type into the white cells; grey cells are worked out for you. Tab moves right, Enter moves down. Changes save as you leave a cell. Use ⋯ to add a new item type, product or vendor.
+        Type into the white cells; grey cells are worked out for you. Tab moves right, Enter moves down. Changes save as you leave a cell. Tap a Paid cell to add or
+        link payments. Use ⋯ for a line’s details, or to add a new item type, product or vendor.
       </p>
     </div>
   );
@@ -241,6 +257,7 @@ function SheetRow({
   designers,
   locked,
   currency,
+  paid,
   onOpenDetails,
 }: {
   row: number;
@@ -251,6 +268,8 @@ function SheetRow({
   designers: Designer[];
   locked: RateMap;
   currency: string;
+  /** INR paid to vendors on this line */
+  paid: number;
   onOpenDetails: () => void;
 }) {
   const router = useRouter();
@@ -294,10 +313,18 @@ function SheetRow({
       client_rate: 0,
       client_currency: "INR",
       client_rate_inr: clientRate === null ? null : (clientRate ?? 0),
+      cost_basis: line.cost_basis,
+      done: line.done,
     },
     locked,
     currency,
+    paid,
   );
+  const actual = line.cost_basis === "actual";
+  const state = payState(actual ? 0 : f.vendorTotal, paid, actual, line.done);
+  const share = paidShare(state);
+  const statusText = state.kind === "nothing" ? "" : state.kind === "unpaid" ? "not paid" : state.kind === "actual" ? (state.paid ? (state.done ? "✓ done" : "so far") : "not paid") : payText(state);
+  const statusClass = state.kind === "over" ? "text-risk font-semibold" : state.kind === "paid" || (state.kind === "actual" && state.done) ? "text-emerald-700" : "text-stone-500";
 
   async function save(patch: Parameters<typeof updateRow<"pricing_lines">>[2], revert?: () => void) {
     try {
@@ -512,16 +539,39 @@ function SheetRow({
       <td className={`${calc} ${TINT.client}`}>{f.clientInr === null ? "" : formatCurrency(f.clientInr, "INR")}</td>
       {foreign ? <td className={`${calc} ${TINT.client}`}>{f.clientInr === null ? "" : fmt(f.clientInCurrency, currency)}</td> : null}
       <td className={`${td} ${TINT.vendor} min-w-[5.25rem]`}>
-        <input
-          {...inputProps("vendor", 7)}
-          aria-label={`Vendor price ${lump ? "(lump sum)" : UNIT_LABEL[line.unit].per} in rupees`}
-          inputMode="decimal"
-          className={`${cellInput} text-right tabular-nums`}
-        />
+        {actual ? (
+          <span className="block px-1.5 py-2 text-right text-xs text-stone-500 italic" title="Actual cost: what has been paid">
+            actual
+          </span>
+        ) : (
+          <input
+            {...inputProps("vendor", 7)}
+            aria-label={`Vendor price ${lump ? "(lump sum)" : UNIT_LABEL[line.unit].per} in rupees`}
+            inputMode="decimal"
+            className={`${cellInput} text-right tabular-nums`}
+          />
+        )}
       </td>
       <td className={`${calc} ${TINT.vendor}`}>{formatCurrency(f.vendorTotal, "INR")}</td>
+      <td className={`${td} ${TINT.paid} min-w-[6.5rem]`}>
+        <button
+          type="button"
+          onClick={onOpenDetails}
+          className="block w-full px-1.5 py-1 text-right tabular-nums hover:bg-white/70"
+          title="Payments on this line"
+          aria-label={`Payments: ${formatMoney(state.paid)} paid, ${statusText}`}
+        >
+          <span className={`block ${state.paid ? "text-ink" : "text-stone-400"}`}>{state.paid ? formatCurrency(state.paid, "INR") : "₹0"}</span>
+          <span className={`block text-[11px] leading-tight ${statusClass}`}>{statusText}</span>
+          {share !== null && state.paid > 0 ? (
+            <span className="mt-0.5 block h-1 overflow-hidden rounded-full bg-stone-200">
+              <span className={`block h-full ${state.kind === "over" ? "bg-risk" : "bg-emerald-600"}`} style={{ width: `${Math.round(share * 100)}%` }} />
+            </span>
+          ) : null}
+        </button>
+      </td>
       <td className={`${calc} ${TINT.earn} ${loss ? "font-semibold text-risk" : ""}`}>{f.margin === null ? "–" : formatCurrency(f.margin, "INR")}</td>
-      <td className={`${calc} ${TINT.earn}`}>{f.unpriced ? "" : formatPct(f.marginPct)}</td>
+      <td className={`${calc} ${TINT.earn}`}>{f.unpriced ? "" : f.soFar ? <span className="text-xs italic">so far</span> : formatPct(f.marginPct)}</td>
       <td className="border border-line px-1 text-center whitespace-nowrap">
         <button type="button" onClick={onOpenDetails} className="size-7 rounded-full text-stone-500 hover:bg-stone-100" aria-label="Open line details" title="Details">
           ⋯
@@ -534,14 +584,21 @@ function SheetRow({
   );
 }
 
-function sortLines(lines: PricingLine[], sort: { key: SortKey; dir: 1 | -1 }, names: ReturnType<typeof pricingNames>, locked: RateMap, currency: string) {
+function sortLines(
+  lines: PricingLine[],
+  sort: { key: SortKey; dir: 1 | -1 },
+  names: ReturnType<typeof pricingNames>,
+  locked: RateMap,
+  currency: string,
+  paidOf: (l: PricingLine) => number,
+) {
   if (sort.key === "vendor") {
     const byVendor = sortByVendor(lines, names);
     return sort.dir === 1 ? byVendor : byVendor.reverse();
   }
   const value = (l: PricingLine): number | string => {
     if (sort.key === "item") return names.typeName(l).toLowerCase();
-    const f = lineFigures(l, locked, currency);
+    const f = lineFigures(l, locked, currency, paidOf(l));
     if (sort.key === "client") return f.clientInr ?? -Infinity;
     if (sort.key === "vendorTotal") return f.vendorTotal;
     return f.margin ?? -Infinity;

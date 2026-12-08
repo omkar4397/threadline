@@ -40,13 +40,15 @@ describe("quoteSheet", () => {
     pricing: "per design",
     vendorRate: 10000,
     vendorTotal: 20000,
+    paid: 15000,
+    payStatus: "₹5,000 left",
     clientRate: 10084,
     clientTotal: 20168,
     clientInCurrency: 810,
     margin: 168,
     marginPct: 168 / 20168,
   };
-  const totals = { vendorTotal: 20000, fee: null, feeInCurrency: null, quotedInr: 20168, quotedInCurrency: 810, serviceMargin: 168, earned: 168, earnedPct: 168 / 20168 };
+  const totals = { vendorTotal: 20000, paid: 15000, fee: null, feeInCurrency: null, quotedInr: 20168, quotedInCurrency: 810, serviceMargin: 168, earned: 168, earnedPct: 168 / 20168 };
 
   it("adds a client-currency column before the margins for foreign clients", () => {
     const s = quoteSheet({ title: "P", currency: "SAR", lines: [line], totals, notes: ["Rate: 1 SAR = ₹24.90"] });
@@ -58,13 +60,16 @@ describe("quoteSheet", () => {
       "Pricing",
       "Vendor price ₹",
       "Vendor total ₹",
+      "Paid ₹",
+      "Payment",
       "Client price ₹",
       "Client total ₹",
       "Client total SAR",
       "Margin ₹",
       "Margin %",
     ]);
-    expect(s.rows[1].slice(8, 11)).toEqual([20168, 810, 168]);
+    expect(s.rows[1].slice(7, 13)).toEqual([15000, "₹5,000 left", 10084, 20168, 810, 168]);
+    expect(s.rows[2].slice(6, 8)).toEqual([20000, 15000]);
     expect(s.rows[2][0]).toBe("Total · 1 line");
     expect(s.boldRows).toEqual([0, 2]);
     expect(s.rows.at(-1)).toEqual(["Rate: 1 SAR = ₹24.90"]);
@@ -72,7 +77,8 @@ describe("quoteSheet", () => {
 
   it("drops the currency column for INR clients and marks unpriced lines", () => {
     const s = quoteSheet({ title: "P", currency: "INR", lines: [{ ...line, clientRate: null, clientTotal: null, clientInCurrency: null, margin: null, marginPct: null }], totals, notes: [] });
-    expect(s.rows[0]).toHaveLength(11);
-    expect(s.rows[1][7]).toBe("not set");
+    expect(s.rows[0]).toHaveLength(13);
+    expect(s.rows[1][9]).toBe("not set");
+    expect(quoteSheet({ title: "P", currency: "INR", lines: [{ ...line, vendorRate: null }], totals, notes: [] }).rows[1][5]).toBe("actual cost");
   });
 });

@@ -10,6 +10,8 @@ import { updateRow } from "@/lib/mutations";
 import { describeRate, formatCurrency, type RateMap } from "@/lib/fx";
 import { feeInr, foreignCurrencies, formatPct, formatQuantity, lineFigures, pricingSummary, toClientCurrency, UNIT_LABEL } from "@/lib/pricing";
 import { formatShort } from "@/lib/dates";
+import { formatMoney } from "@/lib/expenses";
+import { payState, payStateLabel, type PayState } from "@/lib/payments";
 import { errorMessage } from "@/lib/form";
 import { buildXlsx, fileName } from "@/lib/xlsx";
 import { quoteSheet } from "@/lib/quote-export";
@@ -20,14 +22,38 @@ import { ensureLockedRate } from "./rate-lock";
 
 export type LatestRatesProp = { rates: RateMap; fetchedAt: string; stale: boolean } | null;
 
-/** Totals for a project's quote, with the rates locked on it. */
-export function projectPricing(project: Project, lines: PricingLine[], lockedRates: ProjectFxRate[]) {
+/** INR paid on each quote line, by line id. */
+export type PaidMap = Record<string, number>;
+
+/** Totals for a project's quote, with the rates locked on it and what has been paid on each line. */
+export function projectPricing(project: Project, lines: PricingLine[], lockedRates: ProjectFxRate[], paid: PaidMap = {}) {
   const locked: RateMap = Object.fromEntries(lockedRates.map((r) => [r.currency, Number(r.inr_per_unit)]));
   const currency = project.client_currency;
   const fee = { amount: project.consulting_fee === null ? null : Number(project.consulting_fee), currency: project.consulting_fee_currency };
-  const summary = pricingSummary(lines, fee, locked, currency);
+  const paidOf = (l: PricingLine) => paid[l.id] ?? 0;
+  const summary = pricingSummary(lines, fee, locked, currency, paidOf);
   const needed = foreignCurrencies(lines, fee, currency);
-  return { locked, currency, fee, summary, needed };
+  const states: Record<string, PayState> = {};
+  const payments = { paid: 0, left: 0, over: 0, overLines: 0 };
+  for (const l of lines) {
+    const st = payState(lineFigures(l, locked, currency).vendorTotal, paidOf(l), l.cost_basis === "actual", l.done);
+    states[l.id] = st;
+    payments.paid += Math.round(st.paid * 100);
+    payments.left += Math.round(st.left * 100);
+    payments.over += Math.round(st.over * 100);
+    if (st.kind === "over") payments.overLines += 1;
+  }
+  payments.paid /= 100;
+  payments.left /= 100;
+  payments.over /= 100;
+  /** The agreed vendor total of a line, in INR (0 for actual-cost lines) */
+  const agreedOf = (l: PricingLine) => (l.cost_basis === "actual" ? 0 : lineFigures(l, locked, currency).vendorTotal);
+  return { locked, currency, fee, summary, needed, states, payments, paidOf, agreedOf };
+}
+
+/** "✓ paid", "₹2,500 left", "₹500 over", "₹3,000 so far". */
+export function payText(state: PayState) {
+  return state.kind === "actual" ? `${formatMoney(state.paid)} ${payStateLabel(state) === "so far" ? "paid so far" : payStateLabel(state)}` : payStateLabel(state);
 }
 
 /** How a pricing line is named: vendor first, then the fabric or product; the item type goes below. */
@@ -66,11 +92,13 @@ export function PricingTools({
   lines,
   lockedRates,
   latest,
+  paid,
 }: {
   project: Project;
   lines: PricingLine[];
   lockedRates: ProjectFxRate[];
   latest: LatestRatesProp;
+  paid: PaidMap;
 }) {
   const router = useRouter();
   const confirm = useConfirm();
@@ -79,7 +107,7 @@ export function PricingTools({
   const [rateCurrency, setRateCurrency] = useState<string | null>(null);
   const [showConverter, setShowConverter] = useState(false);
 
-  const { locked, currency, summary, needed } = projectPricing(project, lines, lockedRates);
+  const { locked, currency, summary, needed } = projectPricing(project, lines, lockedRates, paid);
   const latestRates = latest?.rates ?? null;
   const chips = locked.USD && currency !== "USD" && !needed.includes("USD") ? [...needed, "USD"] : needed;
 
@@ -203,12 +231,14 @@ export function PricingLinesTable({
   locked,
   currency,
   names,
+  paid,
   onOpen,
 }: {
   lines: PricingLine[];
   locked: RateMap;
   currency: string;
   names: ReturnType<typeof pricingNames>;
+  paid: PaidMap;
   onOpen: (line: PricingLine) => void;
 }) {
   const foreign = currency !== "INR";
@@ -223,7 +253,11 @@ export function PricingLinesTable({
       </div>
       <ul>
         {sortByVendor(lines, names).map((l) => {
-          const f = lineFigures(l, locked, currency);
+          const f = lineFigures(l, locked, currency, paid[l.id] ?? 0);
+          const actual = l.cost_basis === "actual";
+          const st = payState(actual ? 0 : f.vendorTotal, paid[l.id] ?? 0, actual, l.done);
+          const stText = actual ? payText(st) : st.kind === "nothing" ? "" : st.kind === "unpaid" ? "not paid yet" : payText(st);
+          const stClass = st.kind === "over" ? "text-risk" : st.kind === "paid" || (st.kind === "actual" && st.done) ? "text-emerald-700" : "text-muted";
           const provider = names.provider(l);
           const lumpSum = l.unit !== "flat" && l.price_basis === "total";
           const per = l.unit === "flat" ? "" : lumpSum ? " lump sum" : ` / ${UNIT_LABEL[l.unit].one}`;
@@ -247,9 +281,16 @@ export function PricingLinesTable({
                 </span>
                 <span className="hidden text-sm md:block">{formatQuantity(Number(l.quantity), l.unit)}</span>
                 <span className="hidden text-right text-sm tabular-nums md:block">
-                  {formatCurrency(Number(l.vendor_rate), "INR")}
-                  {per}
-                  {showTotal ? <span className="block text-xs text-muted">{formatCurrency(f.vendorTotal, "INR")}</span> : null}
+                  {actual ? (
+                    <span className="text-muted">actual cost</span>
+                  ) : (
+                    <>
+                      {formatCurrency(Number(l.vendor_rate), "INR")}
+                      {per}
+                      {showTotal ? <span className="block text-xs text-muted">{formatCurrency(f.vendorTotal, "INR")}</span> : null}
+                    </>
+                  )}
+                  {stText ? <span className={`block text-xs ${stClass}`}>{stText}</span> : null}
                 </span>
                 <span className="hidden text-right text-sm tabular-nums md:block">
                   {rateInr === null ? (
@@ -269,11 +310,12 @@ export function PricingLinesTable({
                 </span>
                 <span className={`row-span-2 self-center text-right text-sm font-semibold tabular-nums md:row-span-1 ${f.margin !== null && f.margin < 0 ? "text-risk" : ""}`}>
                   {f.margin === null ? <span className="font-normal text-muted">–</span> : formatCurrency(f.margin, "INR")}
-                  <span className="block text-xs font-normal text-muted">{f.unpriced ? "client price not set" : formatPct(f.marginPct)}</span>
+                  <span className="block text-xs font-normal text-muted">{f.unpriced ? "client price not set" : f.soFar ? "so far" : formatPct(f.marginPct)}</span>
                 </span>
                 <span className="text-xs text-muted tabular-nums md:hidden">
-                  Vendor {formatCurrency(f.vendorTotal, "INR")} · Client{" "}
+                  {actual ? "Actual cost" : `Vendor ${formatCurrency(f.vendorTotal, "INR")}`} · Client{" "}
                   {f.clientInr === null ? "not set" : inrWithCurrency(f.clientInr, currency, locked)}
+                  {stText ? <span className={`block ${stClass}`}>{stText}</span> : null}
                 </span>
               </button>
             </li>
@@ -291,18 +333,20 @@ export function QuoteTotals({
   lockedRates,
   latest,
   names,
+  paid,
 }: {
   project: Project;
   lines: PricingLine[];
   lockedRates: ProjectFxRate[];
   latest: LatestRatesProp;
   names: ReturnType<typeof pricingNames>;
+  paid: PaidMap;
 }) {
   const router = useRouter();
   const toast = useToast();
   const [showUsd, setShowUsd] = useState(false);
   const [rateFor, setRateFor] = useState<string | null>(null);
-  const { locked, currency, summary } = projectPricing(project, lines, lockedRates);
+  const { locked, currency, summary, states, payments } = projectPricing(project, lines, lockedRates, paid);
   const latestRates = latest?.rates ?? null;
   const usd = locked.USD ? Math.round(summary.quotedInr / locked.USD) : null;
   const usdRow = lockedRates.find((r) => r.currency === "USD");
@@ -324,7 +368,8 @@ export function QuoteTotals({
   function download() {
     const fee = feeInr({ amount: project.consulting_fee === null ? null : Number(project.consulting_fee), currency: project.consulting_fee_currency }, locked) ?? null;
     const exportLines = sortByVendor(lines, names).map((l) => {
-      const f = lineFigures(l, locked, currency);
+      const f = lineFigures(l, locked, currency, paid[l.id] ?? 0);
+      const st = states[l.id];
       const lump = l.unit === "flat" || l.price_basis === "total";
       return {
         vendor: names.provider(l) ?? "",
@@ -332,7 +377,9 @@ export function QuoteTotals({
         detail: names.detail(l) ?? "",
         quantity: formatQuantity(Number(l.quantity), l.unit),
         pricing: l.unit === "flat" ? "flat amount" : lump ? "lump sum" : UNIT_LABEL[l.unit].per,
-        vendorRate: Number(l.vendor_rate),
+        vendorRate: l.cost_basis === "actual" ? null : Number(l.vendor_rate),
+        paid: st?.paid ?? 0,
+        payStatus: !st || st.kind === "nothing" ? "" : st.kind === "unpaid" ? `${formatMoney(st.left)} to pay` : payText(st),
         vendorTotal: f.vendorTotal,
         clientRate: f.clientInr === null ? null : Math.round((f.clientInr / (lump ? 1 : Number(l.quantity))) * 100) / 100,
         clientTotal: f.clientInr,
@@ -347,6 +394,7 @@ export function QuoteTotals({
         .filter((c) => c === currency || c === "USD")
         .map((c) => `Rate used: ${describeRate(c, locked[c])}`),
       ...(usd !== null && currency !== "USD" ? [`Total quoted ≈ USD ${usd.toLocaleString("en-IN")}`] : []),
+      ...(summary.openActual ? [`${summary.openActual} actual-cost line${summary.openActual === 1 ? " is" : "s are"} still being paid; ${summary.openActual === 1 ? "its" : "their"} earnings are so far.`] : []),
       ...(summary.unpriced ? [`${summary.unpriced} line${summary.unpriced === 1 ? " has" : "s have"} no client price yet and ${summary.unpriced === 1 ? "is" : "are"} left out of the totals.`] : []),
     ];
     const bytes = buildXlsx(
@@ -356,6 +404,7 @@ export function QuoteTotals({
         lines: exportLines,
         totals: {
           vendorTotal: summary.vendorTotal,
+          paid: payments.paid,
           fee,
           feeInCurrency: fee === null ? null : toClientCurrency(fee, currency, locked),
           quotedInr: summary.quotedInr,
@@ -395,11 +444,22 @@ export function QuoteTotals({
         <b className={`tabular-nums ${summary.earned < 0 ? "text-risk" : ""}`}>{formatCurrency(summary.earned, "INR")}</b>
         <span className="text-xs text-muted"> {formatPct(summary.earnedPct)}</span>
       </span>
-      {summary.unpriced > 0 ? (
+      {summary.unpriced > 0 || summary.openActual > 0 ? (
         <span className="text-xs text-muted">
-          {summary.lines - summary.unpriced} of {summary.lines} lines priced
+          {[
+            summary.unpriced > 0 ? `${summary.lines - summary.unpriced} of ${summary.lines} lines priced` : "",
+            summary.openActual > 0 ? `includes ${summary.openActual} line${summary.openActual === 1 ? "" : "s"} still being paid` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </span>
       ) : null}
+      <span>
+        <span className="text-muted">Paid to vendors </span>
+        <b className="tabular-nums">{formatCurrency(payments.paid, "INR")}</b>
+        {payments.left > 0 ? <span className="text-xs text-muted"> · {formatMoney(payments.left)} left</span> : null}
+        {payments.over > 0 ? <span className="text-xs text-risk"> · {formatMoney(payments.over)} over</span> : null}
+      </span>
       <span className="ml-auto flex flex-wrap gap-2">
         {currency !== "USD" ? (
           <button type="button" onClick={toggleUsd} aria-pressed={showUsd} className="min-h-9 rounded-full bg-stone-100 px-3 text-xs font-semibold hover:bg-stone-200">

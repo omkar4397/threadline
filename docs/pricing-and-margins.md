@@ -1,6 +1,6 @@
 # Pricing, quotes and margins: brainstorm notes
 
-Status: the Pricing section ("Agreed design: Pricing section" below) is built (2026-10-31). The **quote sheet with payments** (next section) is agreed with the consultant (2026-12-08) and is being built in three steps: **step 1 (sheet, INR-first prices, client currency, Show in USD, Download Excel) is built (2026-12-08)**; steps 2 (vendor payments) and 3 (client payments) are not built yet; it supersedes the built Pricing section where they differ.
+Status: the Pricing section ("Agreed design: Pricing section" below) is built (2026-10-31). The **quote sheet with payments** (next section) is agreed with the consultant (2026-12-08) and is being built in three steps: **step 1 (sheet, INR-first prices, client currency, Show in USD, Download Excel) is built (2026-12-08)**; **step 2 (vendor payments: Paid column, split payments, Paid from accounts, actual-cost lines, linking existing expenses) is built (2026-12-08)**; step 3 (client payments) is not built yet. Existing courier lines were left on "agreed price"; only new courier lines default to actual cost; it supersedes the built Pricing section where they differ.
 
 ## Agreed design: quote sheet with payments (2026-12-08, step 1 built)
 

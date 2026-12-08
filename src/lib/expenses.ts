@@ -57,6 +57,7 @@ type ExpenseLike = {
   vendor_id: string | null;
   designer_id: string | null;
   project_id: string;
+  paid_from?: string | null;
 };
 
 /** "v:<id>", "d:<id>" or "none": one key for who was paid. */
@@ -76,6 +77,8 @@ export type ExpenseFilter = {
   category?: string;
   payee?: string;
   projectIds?: string[];
+  /** Account name (any case), or "none" for expenses without one */
+  paidFrom?: string;
 };
 
 export function filterExpenses<T extends ExpenseLike>(expenses: T[], filter: ExpenseFilter, categories: { id: string }[]): T[] {
@@ -85,7 +88,8 @@ export function filterExpenses<T extends ExpenseLike>(expenses: T[], filter: Exp
       (!filter.to || e.spent_on <= filter.to) &&
       (!filter.category || categoryKey(e, categories) === filter.category) &&
       (!filter.payee || payeeKey(e) === filter.payee) &&
-      (!filter.projectIds || filter.projectIds.includes(e.project_id)),
+      (!filter.projectIds || filter.projectIds.includes(e.project_id)) &&
+      (!filter.paidFrom || (filter.paidFrom === "none" ? !e.paid_from : (e.paid_from ?? "").toLowerCase() === filter.paidFrom.toLowerCase())),
   );
 }
 
