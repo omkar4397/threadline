@@ -13,6 +13,8 @@ export function ProjectOverview({
   tasks,
   nextTask,
   quoted,
+  quotedCurrency,
+  unpriced,
   earned,
   hasQuote,
   spent,
@@ -22,7 +24,9 @@ export function ProjectOverview({
   onSelect: (v: ProjectView) => void;
   tasks: Task[];
   nextTask: Task | undefined;
-  quoted: { currency: string; total: number }[];
+  quoted: number;
+  quotedCurrency: string;
+  unpriced: number;
   earned: number;
   hasQuote: boolean;
   spent: number;
@@ -55,9 +59,10 @@ export function ProjectOverview({
       <OverviewCard label="Pricing" on={view === "quote"} onClick={() => onSelect(view === "quote" ? "all" : "quote")}>
         {hasQuote ? (
           <>
-            <Value>{quoted.map((q) => formatCurrency(q.total, q.currency)).join(" + ")}</Value>
+            <Value>{formatCurrency(quoted, quotedCurrency)}</Value>
             <Sub>
               quoted · <span className={earned < 0 ? "font-semibold text-risk" : ""}>you {earned < 0 ? "lose" : "earn"} {formatCurrency(Math.abs(earned), "INR")}</span>
+              {unpriced > 0 ? ` · ${unpriced} not priced` : ""}
             </Sub>
           </>
         ) : (

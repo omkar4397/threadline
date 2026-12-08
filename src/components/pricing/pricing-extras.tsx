@@ -9,14 +9,14 @@ import { useToast } from "@/components/ui/toast";
 import { updateRow } from "@/lib/mutations";
 import { createClient } from "@/lib/supabase/client";
 import { convert, describeRate, formatCurrency, type RateMap } from "@/lib/fx";
+import { feeInr, toClientCurrency } from "@/lib/pricing";
 import { errorMessage } from "@/lib/form";
 import { formatLong } from "@/lib/dates";
 import type { Project } from "@/lib/types";
 import { CurrencySelect } from "./currency-select";
-import { ensureLockedRate } from "./rate-lock";
-import { parseRate, RateField } from "./rate-field";
+import { parseRate } from "./rate-field";
 
-/** Consulting fee for the project, in any currency. */
+/** Consulting fee for the project, entered in INR. */
 export function FeeSheet({ open, onClose, project, locked, latest }: { open: boolean; onClose: () => void; project: Project; locked: RateMap; latest: RateMap | null }) {
   return (
     <Sheet open={open} onClose={onClose} title="Consulting fee">
@@ -28,21 +28,22 @@ export function FeeSheet({ open, onClose, project, locked, latest }: { open: boo
 function FeeForm({ project, locked, latest, onClose }: { project: Project; locked: RateMap; latest: RateMap | null; onClose: () => void }) {
   const router = useRouter();
   const toast = useToast();
-  const [amount, setAmount] = useState(project.consulting_fee ? String(Number(project.consulting_fee)) : "");
-  const [currency, setCurrency] = useState(project.consulting_fee_currency);
-  const [manual, setManual] = useState("");
+  // Fees saved before quotes were entered in INR may be in another currency; show them in ₹.
+  const current = feeInr({ amount: project.consulting_fee === null ? null : Number(project.consulting_fee), currency: project.consulting_fee_currency }, { ...(latest ?? {}), ...locked });
+  const [amount, setAmount] = useState(current ? String(current) : "");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const currency = project.client_currency;
+  const value = amount.trim() === "" ? null : Number(amount.replace(/,/g, ""));
+  const inCurrency = value && value > 0 && currency !== "INR" ? toClientCurrency(value, currency, locked) : null;
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    const value = amount.trim() === "" ? null : Number(amount.replace(/,/g, ""));
     if (value !== null && !(value >= 0)) return setError("Enter an amount of zero or more, or leave it empty.");
     setPending(true);
     setError(null);
     try {
-      if (value) await ensureLockedRate({ projectId: project.id, currency, locked, latest, manualRate: parseRate(manual) });
-      await updateRow("projects", project.id, { consulting_fee: value, consulting_fee_currency: currency });
+      await updateRow("projects", project.id, { consulting_fee: value, consulting_fee_currency: "INR" });
       toast("Consulting fee saved");
       router.refresh();
       onClose();
@@ -55,15 +56,9 @@ function FeeForm({ project, locked, latest, onClose }: { project: Project; locke
   return (
     <form onSubmit={save} className="space-y-4">
       <p className="text-sm text-muted">Your fee for coordinating this project, quoted to the client. It’s added to what you earn.</p>
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)] gap-3">
-        <Field label="Amount">
-          <Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" autoFocus />
-        </Field>
-        <Field label="Currency">
-          <CurrencySelect value={currency} onChange={setCurrency} rates={latest} />
-        </Field>
-      </div>
-      {amount ? <RateField currency={currency} locked={locked} latest={latest} manual={manual} onManualChange={setManual} /> : null}
+      <Field label="Amount (₹)" hint={inCurrency !== null ? `≈ ${formatCurrency(inCurrency, currency)} at this project’s rate` : undefined}>
+        <Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" autoFocus />
+      </Field>
       <FormError message={error} />
       <Button type="submit" variant="primary" className="w-full" disabled={pending}>
         {pending ? "Saving…" : "Save fee"}

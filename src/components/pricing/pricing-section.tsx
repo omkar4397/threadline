@@ -6,24 +6,28 @@ import { Card } from "@/components/ui/misc";
 import { useConfirm } from "@/components/ui/confirm";
 import { useToast } from "@/components/ui/toast";
 import { createClient } from "@/lib/supabase/client";
+import { updateRow } from "@/lib/mutations";
 import { describeRate, formatCurrency, type RateMap } from "@/lib/fx";
-import { foreignCurrencies, formatPct, formatQuantity, lineFigures, pricingSummary, UNIT_LABEL } from "@/lib/pricing";
+import { feeInr, foreignCurrencies, formatPct, formatQuantity, lineFigures, pricingSummary, toClientCurrency, UNIT_LABEL } from "@/lib/pricing";
 import { formatShort } from "@/lib/dates";
 import { errorMessage } from "@/lib/form";
+import { buildXlsx, fileName } from "@/lib/xlsx";
+import { quoteSheet } from "@/lib/quote-export";
 import type { Designer, PricingItemType, PricingLine, PricingProduct, Project, ProjectFxRate, Vendor } from "@/lib/types";
 import { Converter, FeeSheet, RateSheet } from "./pricing-extras";
+import { CurrencySelect } from "./currency-select";
+import { ensureLockedRate } from "./rate-lock";
 
 export type LatestRatesProp = { rates: RateMap; fetchedAt: string; stale: boolean } | null;
 
 /** Totals for a project's quote, with the rates locked on it. */
 export function projectPricing(project: Project, lines: PricingLine[], lockedRates: ProjectFxRate[]) {
   const locked: RateMap = Object.fromEntries(lockedRates.map((r) => [r.currency, Number(r.inr_per_unit)]));
+  const currency = project.client_currency;
   const fee = { amount: project.consulting_fee === null ? null : Number(project.consulting_fee), currency: project.consulting_fee_currency };
-  const summary = pricingSummary(lines, fee, locked);
-  const needed = foreignCurrencies(lines, fee);
-  const newest = [...lines].sort((a, b) => a.created_at.localeCompare(b.created_at)).at(-1);
-  const defaultCurrency = newest?.client_currency ?? (fee.amount ? fee.currency : "INR");
-  return { locked, fee, summary, needed, quoted: mergeFee(summary), defaultCurrency };
+  const summary = pricingSummary(lines, fee, locked, currency);
+  const needed = foreignCurrencies(lines, fee, currency);
+  return { locked, currency, fee, summary, needed };
 }
 
 /** How a pricing line is named: vendor first, then the fabric or product; the item type goes below. */
@@ -35,6 +39,28 @@ export function pricingNames(itemTypes: PricingItemType[], products: PricingProd
   return { typeName, provider, detail, title };
 }
 
+/** Grouped by vendor or designer name (lines without one last), then fabric or product, then when added. */
+export function sortByVendor(lines: PricingLine[], names: ReturnType<typeof pricingNames>) {
+  return [...lines].sort((a, b) => {
+    const pa = names.provider(a);
+    const pb = names.provider(b);
+    if (pa && !pb) return -1;
+    if (!pa && pb) return 1;
+    return (
+      (pa ?? "").localeCompare(pb ?? "", undefined, { sensitivity: "base" }) ||
+      (names.detail(a) ?? "").localeCompare(names.detail(b) ?? "", undefined, { sensitivity: "base" }) ||
+      a.created_at.localeCompare(b.created_at)
+    );
+  });
+}
+
+/** "₹806" or "₹806 ≈ SAR 32" */
+export function inrWithCurrency(inr: number, currency: string, rates: RateMap) {
+  const c = currency === "INR" ? null : toClientCurrency(inr, currency, rates);
+  return c === null ? formatCurrency(inr, "INR") : `${formatCurrency(inr, "INR")} ≈ ${formatCurrency(c, currency)}`;
+}
+
+/** Client currency, vendor total, margin, consulting fee, rates and the converter. */
 export function PricingTools({
   project,
   lines,
@@ -53,20 +79,36 @@ export function PricingTools({
   const [rateCurrency, setRateCurrency] = useState<string | null>(null);
   const [showConverter, setShowConverter] = useState(false);
 
-  const { locked, fee, summary, needed } = projectPricing(project, lines, lockedRates);
+  const { locked, currency, summary, needed } = projectPricing(project, lines, lockedRates);
   const latestRates = latest?.rates ?? null;
-  const today = latestRates ? pricingSummary(lines, fee, { ...locked, ...pickRates(latestRates, needed) }) : null;
-  const todayDiff = today && needed.length > 0 && today.missingRates.length === 0 ? Math.round((today.earned - summary.earned) * 100) / 100 : null;
+  const chips = locked.USD && currency !== "USD" && !needed.includes("USD") ? [...needed, "USD"] : needed;
+
+  async function changeCurrency(next: string) {
+    try {
+      if (next !== "INR" && !locked[next] && !latestRates?.[next]) {
+        // No rate to lock: save the currency and ask for a rate by hand.
+        await updateRow("projects", project.id, { client_currency: next });
+        setRateCurrency(next);
+      } else {
+        await ensureLockedRate({ projectId: project.id, currency: next, locked, latest: latestRates });
+        await updateRow("projects", project.id, { client_currency: next });
+      }
+      toast(`Client pays in ${next}`);
+      router.refresh();
+    } catch (err) {
+      toast(errorMessage(err), "error");
+    }
+  }
 
   async function updateAllRates() {
     if (!latestRates) return;
-    const usable = needed.filter((c) => latestRates[c]);
+    const usable = chips.filter((c) => latestRates[c]);
     const ok = await confirm({
       title: "Update to today’s rates?",
       message: (
         <>
-          {usable.map((c) => describeRate(c, latestRates[c])).join(" · ")}. All lines and the consulting fee on this project will use these rates
-          {lockedRates.some((r) => r.manual) ? ", replacing rates you entered by hand" : ""}.
+          {usable.map((c) => describeRate(c, latestRates[c])).join(" · ")}. The {currency === "INR" ? "converted" : currency} amounts on this quote will change; your ₹ prices and
+          what you earn stay the same{lockedRates.some((r) => r.manual) ? ". Rates you entered by hand are replaced" : ""}.
         </>
       ),
       choices: [{ value: "update", label: "Update rates", variant: "primary" }],
@@ -76,7 +118,7 @@ export function PricingTools({
       const now = new Date().toISOString();
       const { error } = await createClient()
         .from("project_fx_rates")
-        .upsert(usable.map((currency) => ({ project_id: project.id, currency, inr_per_unit: latestRates[currency], manual: false, locked_at: now })));
+        .upsert(usable.map((c) => ({ project_id: project.id, currency: c, inr_per_unit: latestRates[c], manual: false, locked_at: now })));
       if (error) throw error;
       toast("Rates updated");
       router.refresh();
@@ -88,15 +130,19 @@ export function PricingTools({
   return (
     <div className="mb-3 space-y-3">
       <Card className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 text-sm">
+        <div>
+          <p className="text-xs text-muted">Client pays in</p>
+          <CurrencySelect value={currency} onChange={changeCurrency} rates={latestRates} ariaLabel="Client pays in" className="mt-0.5 min-h-9 w-36 py-1 text-sm" />
+        </div>
         <Stat label="Vendor total">{formatCurrency(summary.vendorTotal, "INR")}</Stat>
         <Stat label="Margin on services" negative={summary.serviceMargin < 0}>
           {formatCurrency(summary.serviceMargin, "INR")}
           <span className="ml-1 text-xs font-normal text-muted">{formatPct(summary.servicePct)}</span>
         </Stat>
         <Stat label="Consulting fee">
-          {summary.fee ? formatCurrency(summary.fee.amount, summary.fee.currency) : <span className="font-normal text-muted">none</span>}
+          {summary.fee !== null ? inrWithCurrency(summary.fee, currency, locked) : <span className="font-normal text-muted">none</span>}
           <button type="button" onClick={() => setFeeOpen(true)} className="ml-2 min-h-9 text-xs font-semibold text-accent hover:underline">
-            {summary.fee ? "Edit" : "Add"}
+            {summary.fee !== null ? "Edit" : "Add"}
           </button>
         </Stat>
         <button
@@ -115,10 +161,10 @@ export function PricingTools({
         </Card>
       ) : null}
 
-      {needed.length > 0 ? (
+      {chips.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="text-muted">Locked rates:</span>
-          {needed.map((c) => {
+          {chips.map((c) => {
             const row = lockedRates.find((r) => r.currency === c);
             return (
               <button
@@ -132,22 +178,16 @@ export function PricingTools({
               </button>
             );
           })}
-          {latestRates && needed.some((c) => latestRates[c] && latestRates[c] !== locked[c]) ? (
+          {latestRates && chips.some((c) => latestRates[c] && latestRates[c] !== locked[c]) ? (
             <button type="button" onClick={updateAllRates} className="min-h-9 px-2 text-xs font-semibold text-accent hover:underline">
               Update to today’s rates
             </button>
-          ) : null}
-          {todayDiff !== null && Math.abs(todayDiff) >= 1 ? (
-            <span className={`text-xs ${todayDiff < 0 ? "text-risk" : "text-muted"}`}>
-              At today’s rates you’d earn {formatCurrency(today!.earned, "INR")} ({todayDiff > 0 ? "+" : "−"}
-              {formatCurrency(Math.abs(todayDiff), "INR")})
-            </span>
           ) : null}
         </div>
       ) : null}
       {summary.missingRates.length > 0 ? (
         <p className="rounded-2xl bg-amber-50 px-4 py-2.5 text-sm text-amber-800">
-          No rate for {summary.missingRates.join(", ")}, so those amounts are left out of the INR totals. Tap the rate above to set one.
+          No rate for {summary.missingRates.join(", ")} yet, so those amounts can’t be shown. Tap the rate above to set one.
         </p>
       ) : null}
 
@@ -157,32 +197,21 @@ export function PricingTools({
   );
 }
 
-/** The full pricing table: vendor price, client price and margin per line, sorted by vendor. */
+/** The pricing list (cards on phones, a table on wider screens), sorted by vendor. */
 export function PricingLinesTable({
   lines,
   locked,
+  currency,
   names,
   onOpen,
 }: {
   lines: PricingLine[];
   locked: RateMap;
+  currency: string;
   names: ReturnType<typeof pricingNames>;
   onOpen: (line: PricingLine) => void;
 }) {
-  // Grouped by vendor or designer name (lines without one last), then by fabric
-  // or product name, then by when they were added.
-  const sorted = [...lines].sort((a, b) => {
-    const pa = names.provider(a);
-    const pb = names.provider(b);
-    if (pa && !pb) return -1;
-    if (!pa && pb) return 1;
-    return (
-      (pa ?? "").localeCompare(pb ?? "", undefined, { sensitivity: "base" }) ||
-      (names.detail(a) ?? "").localeCompare(names.detail(b) ?? "", undefined, { sensitivity: "base" }) ||
-      a.created_at.localeCompare(b.created_at)
-    );
-  });
-
+  const foreign = currency !== "INR";
   return (
     <Card>
       <div className="hidden grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1.5fr)_minmax(0,1.2fr)] gap-3 border-b border-line px-4 py-2 text-xs text-muted md:grid">
@@ -193,13 +222,14 @@ export function PricingLinesTable({
         <span className="text-right">Margin</span>
       </div>
       <ul>
-        {sorted.map((l) => {
-          const f = lineFigures(l, locked);
+        {sortByVendor(lines, names).map((l) => {
+          const f = lineFigures(l, locked, currency);
           const provider = names.provider(l);
           const lumpSum = l.unit !== "flat" && l.price_basis === "total";
           const per = l.unit === "flat" ? "" : lumpSum ? " lump sum" : ` / ${UNIT_LABEL[l.unit].one}`;
           // Lump sums and flat amounts are already totals, so the total line would repeat them.
           const showTotal = l.unit !== "flat" && !lumpSum;
+          const rateInr = f.clientInr === null ? null : f.clientInr / (l.unit === "flat" || lumpSum ? 1 : Number(l.quantity));
           return (
             <li key={l.id} className="border-b border-line last:border-0">
               <button
@@ -222,21 +252,28 @@ export function PricingLinesTable({
                   {showTotal ? <span className="block text-xs text-muted">{formatCurrency(f.vendorTotal, "INR")}</span> : null}
                 </span>
                 <span className="hidden text-right text-sm tabular-nums md:block">
-                  {formatCurrency(Number(l.client_rate), l.client_currency)}
-                  {per}
-                  {showTotal || l.client_currency !== "INR" ? (
-                    <span className="block text-xs text-muted">
-                      {showTotal ? formatCurrency(f.clientTotal, l.client_currency) : ""}
-                      {l.client_currency !== "INR" && f.clientInr !== null ? ` ≈ ${formatCurrency(f.clientInr, "INR")}` : ""}
-                    </span>
-                  ) : null}
+                  {rateInr === null ? (
+                    <span className="text-muted italic">not set</span>
+                  ) : (
+                    <>
+                      {formatCurrency(Math.round(rateInr * 100) / 100, "INR")}
+                      {per}
+                      {showTotal || foreign ? (
+                        <span className="block text-xs text-muted">
+                          {showTotal ? formatCurrency(f.clientInr!, "INR") : ""}
+                          {foreign && f.clientInCurrency !== null ? ` ≈ ${formatCurrency(f.clientInCurrency, currency)}` : ""}
+                        </span>
+                      ) : null}
+                    </>
+                  )}
                 </span>
                 <span className={`row-span-2 self-center text-right text-sm font-semibold tabular-nums md:row-span-1 ${f.margin !== null && f.margin < 0 ? "text-risk" : ""}`}>
-                  {f.margin === null ? "–" : formatCurrency(f.margin, "INR")}
-                  <span className="block text-xs font-normal text-muted">{formatPct(f.marginPct)}</span>
+                  {f.margin === null ? <span className="font-normal text-muted">–</span> : formatCurrency(f.margin, "INR")}
+                  <span className="block text-xs font-normal text-muted">{f.unpriced ? "client price not set" : formatPct(f.marginPct)}</span>
                 </span>
                 <span className="text-xs text-muted tabular-nums md:hidden">
-                  Vendor {formatCurrency(f.vendorTotal, "INR")} · Client {formatCurrency(f.clientTotal, l.client_currency)}
+                  Vendor {formatCurrency(f.vendorTotal, "INR")} · Client{" "}
+                  {f.clientInr === null ? "not set" : inrWithCurrency(f.clientInr, currency, locked)}
                 </span>
               </button>
             </li>
@@ -247,15 +284,143 @@ export function PricingLinesTable({
   );
 }
 
-function pickRates(rates: RateMap, currencies: string[]): RateMap {
-  return Object.fromEntries(currencies.filter((c) => rates[c]).map((c) => [c, rates[c]]));
-}
+/** Totals under the quote: quoted in ₹ and the client currency, "Show in USD", and the Excel download. */
+export function QuoteTotals({
+  project,
+  lines,
+  lockedRates,
+  latest,
+  names,
+}: {
+  project: Project;
+  lines: PricingLine[];
+  lockedRates: ProjectFxRate[];
+  latest: LatestRatesProp;
+  names: ReturnType<typeof pricingNames>;
+}) {
+  const router = useRouter();
+  const toast = useToast();
+  const [showUsd, setShowUsd] = useState(false);
+  const [rateFor, setRateFor] = useState<string | null>(null);
+  const { locked, currency, summary } = projectPricing(project, lines, lockedRates);
+  const latestRates = latest?.rates ?? null;
+  const usd = locked.USD ? Math.round(summary.quotedInr / locked.USD) : null;
+  const usdRow = lockedRates.find((r) => r.currency === "USD");
 
-/** Client totals per currency, including the consulting fee. */
-function mergeFee(summary: ReturnType<typeof pricingSummary>) {
-  const map = new Map(summary.clientByCurrency.map((c) => [c.currency, c.total]));
-  if (summary.fee) map.set(summary.fee.currency, Math.round(((map.get(summary.fee.currency) ?? 0) + summary.fee.amount) * 100) / 100);
-  return [...map.entries()].map(([currency, total]) => ({ currency, total }));
+  async function toggleUsd() {
+    if (showUsd) return setShowUsd(false);
+    if (!locked.USD) {
+      if (!latestRates?.USD) return setRateFor("USD");
+      try {
+        await ensureLockedRate({ projectId: project.id, currency: "USD", locked, latest: latestRates });
+        router.refresh();
+      } catch (err) {
+        return toast(errorMessage(err), "error");
+      }
+    }
+    setShowUsd(true);
+  }
+
+  function download() {
+    const fee = feeInr({ amount: project.consulting_fee === null ? null : Number(project.consulting_fee), currency: project.consulting_fee_currency }, locked) ?? null;
+    const exportLines = sortByVendor(lines, names).map((l) => {
+      const f = lineFigures(l, locked, currency);
+      const lump = l.unit === "flat" || l.price_basis === "total";
+      return {
+        vendor: names.provider(l) ?? "",
+        item: names.typeName(l),
+        detail: names.detail(l) ?? "",
+        quantity: formatQuantity(Number(l.quantity), l.unit),
+        pricing: l.unit === "flat" ? "flat amount" : lump ? "lump sum" : UNIT_LABEL[l.unit].per,
+        vendorRate: Number(l.vendor_rate),
+        vendorTotal: f.vendorTotal,
+        clientRate: f.clientInr === null ? null : Math.round((f.clientInr / (lump ? 1 : Number(l.quantity))) * 100) / 100,
+        clientTotal: f.clientInr,
+        clientInCurrency: f.clientInCurrency,
+        margin: f.margin,
+        marginPct: f.marginPct,
+      };
+    });
+    const notes = [
+      `${project.name} · quote exported ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}`,
+      ...Object.keys(locked)
+        .filter((c) => c === currency || c === "USD")
+        .map((c) => `Rate used: ${describeRate(c, locked[c])}`),
+      ...(usd !== null && currency !== "USD" ? [`Total quoted ≈ USD ${usd.toLocaleString("en-IN")}`] : []),
+      ...(summary.unpriced ? [`${summary.unpriced} line${summary.unpriced === 1 ? " has" : "s have"} no client price yet and ${summary.unpriced === 1 ? "is" : "are"} left out of the totals.`] : []),
+    ];
+    const bytes = buildXlsx(
+      quoteSheet({
+        title: project.name,
+        currency,
+        lines: exportLines,
+        totals: {
+          vendorTotal: summary.vendorTotal,
+          fee,
+          feeInCurrency: fee === null ? null : toClientCurrency(fee, currency, locked),
+          quotedInr: summary.quotedInr,
+          quotedInCurrency: summary.quotedInCurrency,
+          serviceMargin: summary.serviceMargin,
+          earned: summary.earned,
+          earnedPct: summary.earnedPct,
+        },
+        notes,
+      }),
+    );
+    const blob = new Blob([bytes as BlobPart], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName(`${project.name} quote`, "xlsx");
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-3xl bg-surface px-4 py-3 text-sm shadow-soft">
+      <span>
+        <span className="text-muted">Total quoted </span>
+        <b className="tabular-nums">{formatCurrency(summary.quotedInr, "INR")}</b>
+        {currency !== "INR" && summary.quotedInCurrency !== null ? <b className="tabular-nums"> · {formatCurrency(summary.quotedInCurrency, currency)}</b> : null}
+        {showUsd && usd !== null && currency !== "USD" ? (
+          <span className="tabular-nums">
+            {" "}
+            · <b>≈ {formatCurrency(usd, "USD")}</b>
+            <span className="text-xs text-muted"> ({describeRate("USD", locked.USD)}{usdRow ? ` · ${formatShort(usdRow.locked_at.slice(0, 10))}` : ""})</span>
+          </span>
+        ) : null}
+      </span>
+      <span>
+        <span className="text-muted">You earn </span>
+        <b className={`tabular-nums ${summary.earned < 0 ? "text-risk" : ""}`}>{formatCurrency(summary.earned, "INR")}</b>
+        <span className="text-xs text-muted"> {formatPct(summary.earnedPct)}</span>
+      </span>
+      {summary.unpriced > 0 ? (
+        <span className="text-xs text-muted">
+          {summary.lines - summary.unpriced} of {summary.lines} lines priced
+        </span>
+      ) : null}
+      <span className="ml-auto flex flex-wrap gap-2">
+        {currency !== "USD" ? (
+          <button type="button" onClick={toggleUsd} aria-pressed={showUsd} className="min-h-9 rounded-full bg-stone-100 px-3 text-xs font-semibold hover:bg-stone-200">
+            {showUsd ? "Hide USD" : "Show in USD"}
+          </button>
+        ) : null}
+        <button type="button" onClick={download} className="min-h-9 rounded-full bg-stone-100 px-3 text-xs font-semibold hover:bg-stone-200">
+          Download Excel
+        </button>
+      </span>
+      <RateSheet
+        currency={rateFor}
+        onClose={() => {
+          setRateFor(null);
+        }}
+        projectId={project.id}
+        locked={locked}
+        latest={latestRates}
+      />
+    </div>
+  );
 }
 
 function Stat({ label, negative, children }: { label: string; negative?: boolean; children: React.ReactNode }) {

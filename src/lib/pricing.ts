@@ -33,100 +33,156 @@ export function formatQuantity(quantity: number, unit: PricingUnit) {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-type LineLike = {
+export type LineLike = {
   quantity: number;
   unit: PricingUnit;
   vendor_rate: number;
+  /** Client price in INR (per unit, or the lump sum). Null = not set, unless an old-style price is present. */
+  client_rate_inr?: number | null;
+  /** Old-style client price in `client_currency`, from before quotes were entered in INR. */
   client_rate: number;
   client_currency: string;
   /** "total": the rates are lump sums for the whole quantity. Defaults to per unit. */
   price_basis?: PricingBasis;
 };
 
+/** Flat amounts and lump sums are totals already; otherwise the rates are per unit. */
+export function billedQuantity(line: Pick<LineLike, "quantity" | "unit" | "price_basis">) {
+  return line.unit === "flat" || line.price_basis === "total" ? 1 : Number(line.quantity);
+}
+
+/**
+ * The client price in INR, per unit or lump sum. Lines entered the old way are
+ * converted from their saved foreign price at the project's rate.
+ * `null` = not set yet; `undefined` = an old foreign price with no rate known.
+ */
+export function clientRateInr(line: LineLike, rates: RateMap | null | undefined): number | null | undefined {
+  if (line.client_rate_inr !== null && line.client_rate_inr !== undefined) return Number(line.client_rate_inr);
+  if (!(Number(line.client_rate) > 0)) return null;
+  const rate = inrPerUnit(line.client_currency, rates);
+  return rate === null ? undefined : round2(Number(line.client_rate) * rate);
+}
+
+/** An INR amount in the client's currency, rounded to whole units (SAR 809.96 → SAR 810). */
+export function toClientCurrency(inr: number, currency: string, rates: RateMap | null | undefined): number | null {
+  if (currency === "INR") return round2(inr);
+  const rate = inrPerUnit(currency, rates);
+  return rate === null ? null : Math.round(inr / rate);
+}
+
 export type LineFigures = {
   /** INR */
   vendorTotal: number;
-  /** In the line's client currency */
-  clientTotal: number;
-  /** Client total in INR, or null when no rate is known for the currency */
+  /** Client total in INR; null when the client price is not set (or can't be converted) */
   clientInr: number | null;
-  /** INR */
+  /** Client total in the project's client currency, whole units; null when unknown */
+  clientInCurrency: number | null;
+  /** INR; null when the client price is not set */
   margin: number | null;
-  /** Margin as a share of the client price, 0–1 (null when the client price is 0) */
+  /** Margin as a share of the client price, 0–1 */
   marginPct: number | null;
+  /** The client price hasn't been entered yet */
+  unpriced: boolean;
+  /** An old foreign price whose currency has no rate */
+  missingRate: string | null;
 };
 
-export function lineFigures(line: LineLike, rates: RateMap | null | undefined): LineFigures {
-  // Flat amounts and lump sums are totals already; otherwise rate × quantity.
-  const qty = line.unit === "flat" || line.price_basis === "total" ? 1 : Number(line.quantity);
+export function lineFigures(line: LineLike, rates: RateMap | null | undefined, currency = "INR"): LineFigures {
+  const qty = billedQuantity(line);
   const vendorTotal = round2(qty * Number(line.vendor_rate));
-  const clientTotal = round2(qty * Number(line.client_rate));
-  const rate = inrPerUnit(line.client_currency, rates);
-  const clientInr = rate === null ? null : round2(clientTotal * rate);
+  const rate = clientRateInr(line, rates);
+  const clientInr = rate === null || rate === undefined ? null : round2(qty * rate);
   const margin = clientInr === null ? null : round2(clientInr - vendorTotal);
-  const marginPct = margin === null || !clientInr ? null : margin / clientInr;
-  return { vendorTotal, clientTotal, clientInr, margin, marginPct };
+  return {
+    vendorTotal,
+    clientInr,
+    clientInCurrency: clientInr === null ? null : toClientCurrency(clientInr, currency, rates),
+    margin,
+    marginPct: margin === null || !clientInr ? null : margin / clientInr,
+    unpriced: rate === null,
+    missingRate: rate === undefined ? line.client_currency : null,
+  };
+}
+
+export type FeeLike = { amount: number | null; currency: string };
+
+/** The consulting fee in INR (fees entered before INR-first may be in another currency). */
+export function feeInr(fee: FeeLike | null, rates: RateMap | null | undefined): number | null | undefined {
+  if (!fee || !fee.amount || !(Number(fee.amount) > 0)) return null;
+  const rate = inrPerUnit(fee.currency, rates);
+  return rate === null ? undefined : round2(Number(fee.amount) * rate);
 }
 
 export type PricingSummary = {
-  clientByCurrency: { currency: string; total: number }[];
-  /** Sum in INR of what could be converted */
-  clientInr: number;
+  currency: string;
+  /** What the client is quoted in INR: priced lines + consulting fee */
+  quotedInr: number;
+  /** The same in the client currency (sum of the rounded line amounts + fee); null without a rate */
+  quotedInCurrency: number | null;
+  /** INR, every line */
   vendorTotal: number;
+  /** INR, priced lines only */
   serviceMargin: number;
   servicePct: number | null;
-  fee: { amount: number; currency: string; inr: number | null } | null;
+  /** INR; null when there is no fee */
+  fee: number | null;
   earned: number;
   earnedPct: number | null;
-  /** Currencies used without a known rate; their amounts are left out of INR totals */
+  /** Lines without a client price yet; left out of the margin */
+  unpriced: number;
+  lines: number;
+  /** Currencies used without a known rate */
   missingRates: string[];
 };
 
-export function pricingSummary(
-  lines: LineLike[],
-  fee: { amount: number | null; currency: string } | null,
-  rates: RateMap | null | undefined,
-): PricingSummary {
-  const byCurrency = new Map<string, number>();
+export function pricingSummary(lines: LineLike[], fee: FeeLike | null, rates: RateMap | null | undefined, currency = "INR"): PricingSummary {
   const missing = new Set<string>();
   let clientInr = 0;
+  let inCurrency: number | null = 0;
   let vendorTotal = 0;
   let serviceMargin = 0;
+  let unpriced = 0;
 
   for (const line of lines) {
-    const f = lineFigures(line, rates);
-    byCurrency.set(line.client_currency, round2((byCurrency.get(line.client_currency) ?? 0) + f.clientTotal));
+    const f = lineFigures(line, rates, currency);
     vendorTotal += f.vendorTotal;
-    if (f.clientInr === null || f.margin === null) {
-      missing.add(line.client_currency);
-      continue;
-    }
+    if (f.unpriced) unpriced += 1;
+    if (f.missingRate) missing.add(f.missingRate);
+    if (f.clientInr === null || f.margin === null) continue;
     clientInr += f.clientInr;
     serviceMargin += f.margin;
+    inCurrency = f.clientInCurrency === null || inCurrency === null ? null : inCurrency + f.clientInCurrency;
   }
 
-  let feeSummary: PricingSummary["fee"] = null;
-  if (fee && fee.amount && fee.amount > 0) {
-    const rate = inrPerUnit(fee.currency, rates);
-    if (rate === null) missing.add(fee.currency);
-    feeSummary = { amount: Number(fee.amount), currency: fee.currency, inr: rate === null ? null : round2(Number(fee.amount) * rate) };
+  const fInr = feeInr(fee, rates);
+  if (fInr === undefined && fee) missing.add(fee.currency);
+  const feeValue = fInr ?? null;
+  if (feeValue !== null && inCurrency !== null) {
+    const c = toClientCurrency(feeValue, currency, rates);
+    inCurrency = c === null ? null : inCurrency + c;
+  }
+  if (currency !== "INR" && inrPerUnit(currency, rates) === null) {
+    inCurrency = null;
+    if (clientInr > 0 || feeValue) missing.add(currency);
   }
 
   clientInr = round2(clientInr);
   serviceMargin = round2(serviceMargin);
-  const feeInr = feeSummary?.inr ?? 0;
-  const earned = round2(serviceMargin + feeInr);
-  const billedInr = clientInr + feeInr;
+  const quotedInr = round2(clientInr + (feeValue ?? 0));
+  const earned = round2(serviceMargin + (feeValue ?? 0));
 
   return {
-    clientByCurrency: [...byCurrency.entries()].map(([currency, total]) => ({ currency, total })),
-    clientInr,
+    currency,
+    quotedInr,
+    quotedInCurrency: inCurrency === null ? null : round2(inCurrency),
     vendorTotal: round2(vendorTotal),
     serviceMargin,
     servicePct: clientInr > 0 ? serviceMargin / clientInr : null,
-    fee: feeSummary,
+    fee: feeValue,
     earned,
-    earnedPct: billedInr > 0 ? earned / billedInr : null,
+    earnedPct: quotedInr > 0 ? earned / quotedInr : null,
+    unpriced,
+    lines: lines.length,
     missingRates: [...missing].sort(),
   };
 }
@@ -136,9 +192,10 @@ export function formatPct(pct: number | null) {
   return `${Math.round(pct * 100)}%`;
 }
 
-/** Currencies a project needs a rate for (everything but INR). */
-export function foreignCurrencies(lines: { client_currency: string }[], fee: { amount: number | null; currency: string } | null) {
-  const set = new Set(lines.map((l) => l.client_currency));
+/** Currencies a project needs a rate for: its client currency plus any old-style foreign prices. */
+export function foreignCurrencies(lines: LineLike[], fee: FeeLike | null, currency = "INR") {
+  const set = new Set<string>([currency]);
+  for (const l of lines) if ((l.client_rate_inr === null || l.client_rate_inr === undefined) && Number(l.client_rate) > 0) set.add(l.client_currency);
   if (fee?.amount) set.add(fee.currency);
   set.delete("INR");
   return [...set].sort();

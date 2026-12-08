@@ -11,12 +11,10 @@ import { useToast } from "@/components/ui/toast";
 import { deleteRow, insertRow, updateRow } from "@/lib/mutations";
 import { findCategoryByName } from "@/lib/expenses";
 import { formatCurrency, type RateMap } from "@/lib/fx";
-import { DETAIL_LABEL, formatPct, lineFigures, PRICING_UNITS, UNIT_LABEL, type PricingDetail, type PricingUnit } from "@/lib/pricing";
+import { clientRateInr, DETAIL_LABEL, formatPct, lineFigures, PRICING_UNITS, UNIT_LABEL, type PricingDetail, type PricingUnit } from "@/lib/pricing";
 import { errorMessage } from "@/lib/form";
 import type { Designer, PricingItemType, PricingLine, PricingProduct, Vendor } from "@/lib/types";
-import { CurrencySelect } from "./currency-select";
 import { ensureLockedRate } from "./rate-lock";
-import { parseRate, RateField } from "./rate-field";
 
 const NEW = "__new";
 
@@ -25,7 +23,8 @@ export type PricingLineSheetProps = {
   onClose: () => void;
   projectId: string;
   line?: PricingLine;
-  defaultCurrency: string;
+  /** The project's client currency; client prices are entered in INR and shown in this too. */
+  currency: string;
   itemTypes: PricingItemType[];
   products: PricingProduct[];
   fabricNames: string[];
@@ -48,7 +47,7 @@ function num(value: string) {
   return Number.isFinite(n) ? n : NaN;
 }
 
-function LineForm({ onClose, projectId, line, defaultCurrency, itemTypes, products, fabricNames, locked, latest, vendors, designers }: PricingLineSheetProps) {
+function LineForm({ onClose, projectId, line, currency, itemTypes, products, fabricNames, locked, latest, vendors, designers }: PricingLineSheetProps) {
   const router = useRouter();
   const toast = useToast();
   const confirm = useConfirm();
@@ -61,10 +60,10 @@ function LineForm({ onClose, projectId, line, defaultCurrency, itemTypes, produc
   const [unit, setUnit] = useState<PricingUnit>(line?.unit ?? itemTypes[0]?.default_unit ?? "piece");
   const [quantity, setQuantity] = useState(line ? String(Number(line.quantity)) : "");
   const [vendorRate, setVendorRate] = useState(line ? String(Number(line.vendor_rate)) : "");
-  const [clientRate, setClientRate] = useState(line ? String(Number(line.client_rate)) : "");
-  const [currency, setCurrency] = useState(line?.client_currency ?? defaultCurrency);
+  // Lines entered before INR-first show their old foreign price converted to ₹.
+  const startRate = line ? clientRateInr(line, { ...(latest ?? {}), ...locked }) : null;
+  const [clientRate, setClientRate] = useState(startRate === null || startRate === undefined ? "" : String(startRate));
   const [basis, setBasis] = useState<"unit" | "total">(line?.price_basis ?? "unit");
-  const [manualRate, setManualRate] = useState("");
   const [provider, setProvider] = useState(line?.vendor_id ? `v:${line.vendor_id}` : line?.designer_id ? `d:${line.designer_id}` : "");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -91,11 +90,16 @@ function LineForm({ onClose, projectId, line, defaultCurrency, itemTypes, produc
 
   const qty = isFlat ? 1 : num(quantity);
   const vRate = num(vendorRate || "0");
-  const cRate = num(clientRate || "0");
-  const rates: RateMap = { ...(latest ?? {}), ...locked, ...(parseRate(manualRate) ? { [currency]: parseRate(manualRate)! } : {}) };
-  const valid = qty > 0 && vRate >= 0 && cRate >= 0;
+  const clientEmpty = clientRate.trim() === "";
+  const cRate = clientEmpty ? null : num(clientRate);
+  const rates: RateMap = { ...(latest ?? {}), ...locked };
+  const valid = qty > 0 && vRate >= 0 && (cRate === null || cRate >= 0);
   const preview = valid
-    ? lineFigures({ quantity: qty, unit, vendor_rate: vRate, client_rate: cRate, client_currency: currency, price_basis: lumpSum ? "total" : "unit" }, rates)
+    ? lineFigures(
+        { quantity: qty, unit, vendor_rate: vRate, client_rate: 0, client_currency: "INR", client_rate_inr: cRate, price_basis: lumpSum ? "total" : "unit" },
+        rates,
+        currency,
+      )
     : null;
   const unitWord = isFlat ? "" : lumpSum ? `, lump sum for all ${UNIT_LABEL[unit].many}` : ` ${UNIT_LABEL[unit].per}`;
 
@@ -127,7 +131,8 @@ function LineForm({ onClose, projectId, line, defaultCurrency, itemTypes, produc
     setPending(true);
     setError(null);
     try {
-      await ensureLockedRate({ projectId, currency, locked, latest, manualRate: parseRate(manualRate) });
+      // Lock today's rate for the client currency the first time it's needed.
+      if (currency !== "INR" && !locked[currency] && latest?.[currency]) await ensureLockedRate({ projectId, currency, locked, latest });
       const values = {
         project_id: projectId,
         item_type_id: await resolveType(),
@@ -137,8 +142,10 @@ function LineForm({ onClose, projectId, line, defaultCurrency, itemTypes, produc
         unit,
         price_basis: lumpSum ? ("total" as const) : ("unit" as const),
         vendor_rate: vRate,
-        client_rate: cRate,
-        client_currency: currency,
+        client_rate_inr: cRate,
+        // Clears any price entered the old way, in a foreign currency.
+        client_rate: 0,
+        client_currency: "INR",
         vendor_id: provider.startsWith("v:") ? provider.slice(2) : null,
         designer_id: provider.startsWith("d:") ? provider.slice(2) : null,
       };
@@ -306,15 +313,18 @@ function LineForm({ onClose, projectId, line, defaultCurrency, itemTypes, produc
         <Input inputMode="decimal" value={vendorRate} onChange={(e) => setVendorRate(e.target.value)} placeholder="0" required />
       </Field>
 
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,11rem)] gap-3">
-        <Field label={`Client price${unitWord}`}>
-          <Input inputMode="decimal" value={clientRate} onChange={(e) => setClientRate(e.target.value)} placeholder="0" required />
-        </Field>
-        <Field label="Currency">
-          <CurrencySelect value={currency} onChange={setCurrency} rates={latest} />
-        </Field>
-      </div>
-      <RateField currency={currency} locked={locked} latest={latest} manual={manualRate} onManualChange={setManualRate} />
+      <Field
+        label={`Client price${unitWord} (₹)`}
+        hint={
+          preview?.clientInr !== null && preview?.clientInr !== undefined && currency !== "INR"
+            ? preview.clientInCurrency !== null
+              ? `Client total ≈ ${formatCurrency(preview.clientInCurrency, currency)} at this project’s rate.`
+              : `No ${currency} rate yet; set it under Locked rates.`
+            : "What you’ll charge the client. Leave it empty if you haven’t decided yet."
+        }
+      >
+        <Input inputMode="decimal" value={clientRate} onChange={(e) => setClientRate(e.target.value)} placeholder="not set" />
+      </Field>
 
       <Field label="Vendor or designer (optional)">
         <Select value={provider} onChange={(e) => setProvider(e.target.value)}>
@@ -348,8 +358,8 @@ function LineForm({ onClose, projectId, line, defaultCurrency, itemTypes, produc
           </div>
           <div>
             <dt className="text-xs text-muted">Client total</dt>
-            <dd className="font-semibold tabular-nums">{formatCurrency(preview.clientTotal, currency)}</dd>
-            {currency !== "INR" && preview.clientInr !== null ? <dd className="text-xs text-muted">≈ {formatCurrency(preview.clientInr, "INR")}</dd> : null}
+            <dd className="font-semibold tabular-nums">{preview.clientInr === null ? "not set" : formatCurrency(preview.clientInr, "INR")}</dd>
+            {currency !== "INR" && preview.clientInCurrency !== null ? <dd className="text-xs text-muted">≈ {formatCurrency(preview.clientInCurrency, currency)}</dd> : null}
           </div>
           <div>
             <dt className="text-xs text-muted">Your margin</dt>

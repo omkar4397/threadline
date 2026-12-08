@@ -14,7 +14,8 @@ import { useTaskActions } from "@/components/tasks/use-task-actions";
 import { ExpenseSheet } from "@/components/expenses/expense-sheet";
 import { categoryLabel, payeeLabel } from "@/components/expenses/labels";
 import { PricingLineSheet } from "@/components/pricing/pricing-line-sheet";
-import { PricingLinesTable, PricingTools, pricingNames, projectPricing, type LatestRatesProp } from "@/components/pricing/pricing-section";
+import { PricingLinesTable, PricingTools, pricingNames, projectPricing, QuoteTotals, type LatestRatesProp } from "@/components/pricing/pricing-section";
+import { PricingSheet } from "@/components/pricing/pricing-sheet";
 import { deleteRow, updateRow } from "@/lib/mutations";
 import { formatLong, todayISO } from "@/lib/dates";
 import { assessProjectRisk, compareTasks, describeRisk } from "@/lib/scheduling";
@@ -64,6 +65,22 @@ export function ProjectDetail({
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [category, setCategory] = useState("");
   const [payee, setPayee] = useState("");
+  const [quoteMode, setQuoteMode] = useState<"sheet" | "list">(() => {
+    try {
+      return typeof window !== "undefined" && window.localStorage.getItem("threadline.quoteMode") === "list" ? "list" : "sheet";
+    } catch {
+      return "sheet";
+    }
+  });
+
+  function chooseQuoteMode(mode: "sheet" | "list") {
+    setQuoteMode(mode);
+    try {
+      window.localStorage.setItem("threadline.quoteMode", mode);
+    } catch {
+      // Remembering the choice is only a convenience.
+    }
+  }
 
   const client = context.clients[0];
   const tasks = [...context.tasks].sort(compareTasks);
@@ -245,7 +262,9 @@ export function ProjectDetail({
         onSelect={setView}
         tasks={tasks}
         nextTask={nextOpenTask(tasks)}
-        quoted={priced.quoted}
+        quoted={priced.summary.quotedInCurrency ?? priced.summary.quotedInr}
+        quotedCurrency={priced.summary.quotedInCurrency === null ? "INR" : priced.currency}
+        unpriced={priced.summary.unpriced}
         earned={priced.summary.earned}
         hasQuote={pricing.lines.length > 0 || priced.summary.fee !== null}
         spent={spent}
@@ -271,7 +290,7 @@ export function ProjectDetail({
                   ) : item.kind === "expense" ? (
                     expenseRow(item.expense, true)
                   ) : (
-                    <QuoteRow key={item.id} line={item.line} locked={priced.locked} names={names} onOpen={() => setLineOpen(item.line)} />
+                    <QuoteRow key={item.id} line={item.line} locked={priced.locked} currency={priced.currency} names={names} onOpen={() => setLineOpen(item.line)} />
                   ),
                 ),
               ])}
@@ -310,11 +329,42 @@ export function ProjectDetail({
       {view === "quote" ? (
         <>
           <PricingTools project={project} lines={pricing.lines} lockedRates={pricing.lockedRates} latest={pricing.latest} />
-          {pricing.lines.length === 0 ? (
-            <EmptyList>No pricing yet. Add a line for each fabric, design, sample, production run or courier you’re quoting.</EmptyList>
-          ) : (
-            <PricingLinesTable lines={pricing.lines} locked={priced.locked} names={names} onOpen={setLineOpen} />
-          )}
+          <div className="mb-3 hidden md:block">
+            <div role="group" aria-label="Show quote as" className="inline-flex rounded-full bg-accent-soft/70 p-1">
+              {(["sheet", "list"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  aria-pressed={quoteMode === m}
+                  onClick={() => chooseQuoteMode(m)}
+                  className={`min-h-9 rounded-full px-4 text-sm font-semibold ${quoteMode === m ? "bg-surface shadow-soft" : "text-stone-500"}`}
+                >
+                  {m === "sheet" ? "Sheet" : "List"}
+                </button>
+              ))}
+            </div>
+          </div>
+          {/* The sheet needs a wide screen; phones always get the list. */}
+          <div className={quoteMode === "sheet" ? "hidden md:block" : "hidden"}>
+            <PricingSheet
+              project={project}
+              lines={pricing.lines}
+              itemTypes={pricing.itemTypes}
+              products={pricing.products}
+              vendors={vendors}
+              designers={designers}
+              locked={priced.locked}
+              onOpenDetails={setLineOpen}
+            />
+          </div>
+          <div className={quoteMode === "sheet" ? "md:hidden" : ""}>
+            {pricing.lines.length === 0 ? (
+              <EmptyList>No pricing yet. Add a line for each fabric, design, sample, production run or courier you’re quoting.</EmptyList>
+            ) : (
+              <PricingLinesTable lines={pricing.lines} locked={priced.locked} currency={priced.currency} names={names} onOpen={setLineOpen} />
+            )}
+          </div>
+          <QuoteTotals project={project} lines={pricing.lines} lockedRates={pricing.lockedRates} latest={pricing.latest} names={names} />
           <p className="mt-2 text-xs text-muted">Only you can see pricing and margins.</p>
         </>
       ) : null}
@@ -394,7 +444,7 @@ export function ProjectDetail({
         onClose={() => setLineOpen(null)}
         projectId={project.id}
         line={lineOpen && lineOpen !== "new" ? lineOpen : undefined}
-        defaultCurrency={priced.defaultCurrency}
+        currency={priced.currency}
         itemTypes={pricing.itemTypes}
         products={pricing.products}
         fabricNames={pricing.fabricNames}

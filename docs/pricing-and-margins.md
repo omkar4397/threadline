@@ -1,8 +1,8 @@
 # Pricing, quotes and margins: brainstorm notes
 
-Status: the Pricing section ("Agreed design: Pricing section" below) is built (2026-10-31). The **quote sheet with payments** (next section) is agreed with the consultant (2026-12-08) and **not built yet**; it supersedes the built Pricing section where they differ.
+Status: the Pricing section ("Agreed design: Pricing section" below) is built (2026-10-31). The **quote sheet with payments** (next section) is agreed with the consultant (2026-12-08) and is being built in three steps: **step 1 (sheet, INR-first prices, client currency, Show in USD, Download Excel) is built (2026-12-08)**; steps 2 (vendor payments) and 3 (client payments) are not built yet; it supersedes the built Pricing section where they differ.
 
-## Agreed design: quote sheet with payments (2026-12-08, not built)
+## Agreed design: quote sheet with payments (2026-12-08, step 1 built)
 
 Goal: an Excel-like experience. One sheet per project holds every quote line with what the client is charged, what was agreed with the vendor, what has been paid, and what the consultant earns, all in one view, with no jumping between screens.
 

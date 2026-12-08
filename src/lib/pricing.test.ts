@@ -54,58 +54,91 @@ describe("currencies", () => {
   });
 });
 
+const inrLine = (quantity: number, unit: "metre" | "piece" | "design" | "flat", vendor: number, clientInr: number | null) => ({
+  quantity,
+  unit,
+  vendor_rate: vendor,
+  client_rate: 0,
+  client_currency: "INR",
+  client_rate_inr: clientInr,
+});
+
 describe("lineFigures", () => {
-  it("multiplies rates by quantity and measures margin against the client price", () => {
-    expect(lineFigures(line(40, "metre", 500, 600), {})).toEqual({ vendorTotal: 20000, clientTotal: 24000, clientInr: 24000, margin: 4000, marginPct: 4000 / 24000 });
+  it("multiplies INR rates by quantity and measures margin against the client price", () => {
+    expect(lineFigures(inrLine(40, "metre", 500, 600), {})).toEqual({
+      vendorTotal: 20000,
+      clientInr: 24000,
+      clientInCurrency: 24000,
+      margin: 4000,
+      marginPct: 4000 / 24000,
+      unpriced: false,
+      missingRate: null,
+    });
   });
 
-  it("converts foreign client prices with the given rate", () => {
-    const f = lineFigures(line(3, "design", 4000, 250, "SAR"), { SAR: 22.4 });
-    expect(f.clientTotal).toBe(750);
+  it("shows the client total in the project currency, rounded to whole units", () => {
+    // ₹20,168 / 24.90 = 809.96 → SAR 810
+    const f = lineFigures({ ...inrLine(2, "design", 10000, 10084), price_basis: "total" as const }, { SAR: 24.9 }, "SAR");
+    expect(f.clientInr).toBe(10084);
+    expect(f.clientInCurrency).toBe(405);
+    expect(lineFigures(inrLine(2, "design", 10000, 10084), { SAR: 24.9 }, "SAR").clientInCurrency).toBe(810);
+  });
+
+  it("treats a missing client price as not set, not as zero", () => {
+    expect(lineFigures(inrLine(1, "metre", 1250, null), {})).toMatchObject({ clientInr: null, margin: null, unpriced: true });
+    // An explicit ₹0 is a real price.
+    expect(lineFigures(inrLine(1, "metre", 1250, 0), {})).toMatchObject({ clientInr: 0, margin: -1250, unpriced: false });
+  });
+
+  it("reads lines entered the old way from their foreign price", () => {
+    const f = lineFigures(line(3, "design", 4000, 250, "SAR"), { SAR: 22.4 }, "SAR");
     expect(f.clientInr).toBe(16800);
     expect(f.margin).toBe(4800);
+    expect(f.clientInCurrency).toBe(750);
+    expect(lineFigures(line(1, "metre", 1250, 0, "SAR"), { SAR: 22.4 }).unpriced).toBe(true);
   });
 
   it("uses lump sums as totals while keeping the quantity", () => {
-    const f = lineFigures({ ...line(3, "design", 12000, 15000), price_basis: "total" }, {});
-    expect(f).toMatchObject({ vendorTotal: 12000, clientTotal: 15000, margin: 3000 });
-    expect(pricingSummary([{ ...line(3, "design", 12000, 15000), price_basis: "total" }], null, {}).vendorTotal).toBe(12000);
+    const f = lineFigures({ ...inrLine(3, "design", 12000, 15000), price_basis: "total" }, {});
+    expect(f).toMatchObject({ vendorTotal: 12000, clientInr: 15000, margin: 3000 });
   });
 
   it("treats flat amounts as a quantity of one", () => {
-    expect(lineFigures(line(5, "flat", 800, 1500), {}).vendorTotal).toBe(800);
+    expect(lineFigures(inrLine(5, "flat", 800, 1500), {}).vendorTotal).toBe(800);
   });
 
   it("reports unknown currencies without guessing", () => {
-    expect(lineFigures(line(1, "piece", 100, 10, "XYZ"), {})).toMatchObject({ clientInr: null, margin: null, marginPct: null });
+    expect(lineFigures(line(1, "piece", 100, 10, "XYZ"), {})).toMatchObject({ clientInr: null, margin: null, missingRate: "XYZ", unpriced: false });
+    expect(lineFigures(inrLine(1, "piece", 100, 500), {}, "SAR")).toMatchObject({ clientInr: 500, clientInCurrency: null });
   });
 });
 
 describe("pricingSummary", () => {
-  const rates = { SAR: 22.4, USD: 84 };
-  const lines = [line(40, "metre", 950, 1150), line(40, "metre", 500, 600), line(3, "design", 4000, 250, "SAR"), line(1, "flat", 800, 20, "USD")];
+  const rates = { SAR: 25 };
+  const lines = [inrLine(40, "metre", 950, 1150), inrLine(1, "design", 4000, 5000), inrLine(1, "metre", 1250, null)];
 
-  it("totals per currency, in INR, and adds the consulting fee to earnings", () => {
-    const s = pricingSummary(lines, { amount: 500, currency: "SAR" }, rates);
-    expect(s.clientByCurrency).toEqual([
-      { currency: "INR", total: 70000 },
-      { currency: "SAR", total: 750 },
-      { currency: "USD", total: 20 },
-    ]);
-    expect(s.clientInr).toBe(70000 + 16800 + 1680);
-    expect(s.vendorTotal).toBe(38000 + 20000 + 12000 + 800);
-    expect(s.serviceMargin).toBe(s.clientInr - s.vendorTotal);
-    expect(s.fee).toEqual({ amount: 500, currency: "SAR", inr: 11200 });
-    expect(s.earned).toBe(s.serviceMargin + 11200);
-    expect(s.earnedPct).toBeCloseTo(s.earned / (s.clientInr + 11200));
+  it("totals in INR and the client currency, and adds the consulting fee to earnings", () => {
+    const s = pricingSummary(lines, { amount: 10000, currency: "INR" }, rates, "SAR");
+    expect(s.quotedInr).toBe(46000 + 5000 + 10000);
+    expect(s.quotedInCurrency).toBe(1840 + 200 + 400);
+    expect(s.vendorTotal).toBe(38000 + 4000 + 1250);
+    expect(s.serviceMargin).toBe(8000 + 1000);
+    expect(s.fee).toBe(10000);
+    expect(s.earned).toBe(9000 + 10000);
+    expect(s.earnedPct).toBeCloseTo(19000 / 61000);
+    expect(s.unpriced).toBe(1);
     expect(s.missingRates).toEqual([]);
   });
 
-  it("leaves out and reports amounts in currencies without a rate", () => {
-    const s = pricingSummary(lines, { amount: 100, currency: "EUR" }, { SAR: 22.4 });
-    expect(s.missingRates).toEqual(["EUR", "USD"]);
-    expect(s.clientInr).toBe(70000 + 16800);
-    expect(s.fee?.inr).toBeNull();
+  it("converts an old foreign consulting fee to INR", () => {
+    expect(pricingSummary([], { amount: 400, currency: "SAR" }, rates, "SAR").fee).toBe(10000);
+  });
+
+  it("reports a client currency without a rate", () => {
+    const s = pricingSummary(lines, null, {}, "SAR");
+    expect(s.quotedInCurrency).toBeNull();
+    expect(s.missingRates).toEqual(["SAR"]);
+    expect(s.earned).toBe(9000);
   });
 
   it("has no percentages when nothing is quoted yet", () => {
@@ -120,6 +153,8 @@ describe("helpers", () => {
   it("lists the foreign currencies a project needs rates for", () => {
     expect(foreignCurrencies([line(1, "piece", 1, 1, "SAR"), line(1, "piece", 1, 1, "INR")], { amount: 10, currency: "USD" })).toEqual(["SAR", "USD"]);
     expect(foreignCurrencies([], { amount: null, currency: "USD" })).toEqual([]);
+    expect(foreignCurrencies([inrLine(1, "piece", 1, 1)], null, "AED")).toEqual(["AED"]);
+    expect(foreignCurrencies([{ ...line(1, "piece", 1, 1, "SAR"), client_rate_inr: 30 }], null)).toEqual([]);
   });
 
   it("formats quantities with their unit", () => {

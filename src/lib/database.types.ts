@@ -45,6 +45,7 @@ export type Database = {
           notes: string | null;
           consulting_fee: number | null;
           consulting_fee_currency: string;
+          client_currency: string;
         },
         "client_id" | "name" | "delivery_date"
       >;
@@ -112,6 +113,7 @@ export type Database = {
           vendor_rate: number;
           client_rate: number;
           client_currency: string;
+          client_rate_inr: number | null;
           price_basis: PricingBasis;
           vendor_id: string | null;
           designer_id: string | null;

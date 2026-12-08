@@ -227,8 +227,20 @@ export function ExpenseRow({
 }
 
 /** A quote line in the combined list: what it is, what the client pays, what you earn. */
-export function QuoteRow({ line, locked, names, onOpen }: { line: PricingLine; locked: RateMap; names: ReturnType<typeof pricingNames>; onOpen: () => void }) {
-  const f = lineFigures(line, locked);
+export function QuoteRow({
+  line,
+  locked,
+  currency,
+  names,
+  onOpen,
+}: {
+  line: PricingLine;
+  locked: RateMap;
+  currency: string;
+  names: ReturnType<typeof pricingNames>;
+  onOpen: () => void;
+}) {
+  const f = lineFigures(line, locked, currency);
   const loss = f.margin !== null && f.margin < 0;
   return (
     <li className="flex items-stretch border-b border-line last:border-0">
@@ -244,7 +256,11 @@ export function QuoteRow({ line, locked, names, onOpen }: { line: PricingLine; l
           </span>
         </span>
         <span className="shrink-0 text-right text-sm font-semibold tabular-nums">
-          {formatCurrency(f.clientTotal, line.client_currency)}
+          {f.clientInr === null ? (
+            <span className="font-normal text-muted italic">not priced</span>
+          ) : (
+            formatCurrency(currency !== "INR" && f.clientInCurrency !== null ? f.clientInCurrency : f.clientInr, currency !== "INR" && f.clientInCurrency !== null ? currency : "INR")
+          )}
           {f.margin !== null ? (
             <span className={`block text-xs font-normal ${loss ? "text-risk" : "text-muted"}`}>
               {loss ? "loss" : "earn"} {formatCurrency(Math.abs(f.margin), "INR")}
