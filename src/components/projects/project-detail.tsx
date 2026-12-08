@@ -35,7 +35,7 @@ export type PricingProps = {
   products: PricingProduct[];
   lockedRates: ProjectFxRate[];
   latest: LatestRatesProp;
-  fabricNames: string[];
+  detailNames: Record<string, string[]>;
 };
 
 export function ProjectDetail({
@@ -447,7 +447,7 @@ export function ProjectDetail({
         currency={priced.currency}
         itemTypes={pricing.itemTypes}
         products={pricing.products}
-        fabricNames={pricing.fabricNames}
+        detailNames={pricing.detailNames}
         locked={priced.locked}
         latest={pricing.latest?.rates ?? null}
         vendors={vendors}

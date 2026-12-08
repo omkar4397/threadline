@@ -26,11 +26,18 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
       loadPricingLists(),
       supabase.from("pricing_lines").select("*").eq("project_id", id).order("created_at"),
       supabase.from("project_fx_rates").select("*").eq("project_id", id),
-      supabase.from("pricing_lines").select("detail").not("detail", "is", null),
+      supabase.from("pricing_lines").select("detail, item_type_id").not("detail", "is", null),
       getLatestRates(),
     ]);
-  // Names typed before (fabrics etc.), suggested when adding a line.
-  const fabricNames = [...new Set((namedLines ?? []).map((l) => l.detail?.trim()).filter((n): n is string => Boolean(n)))].sort((a, b) => a.localeCompare(b));
+  // Names typed before (fabrics, print names…) per item type, suggested when adding a line.
+  const detailNames: Record<string, string[]> = {};
+  for (const l of namedLines ?? []) {
+    const name = l.detail?.trim();
+    if (!name || !l.item_type_id) continue;
+    const list = (detailNames[l.item_type_id] ??= []);
+    if (!list.includes(name)) list.push(name);
+  }
+  for (const list of Object.values(detailNames)) list.sort((a, b) => a.localeCompare(b));
   if (!client) notFound();
 
   return (
@@ -45,7 +52,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         products: pricingLists.products,
         lockedRates: lockedRates ?? [],
         latest: latest ? { rates: latest.rates, fetchedAt: latest.fetchedAt, stale: latest.stale } : null,
-        fabricNames,
+        detailNames,
       }}
     />
   );

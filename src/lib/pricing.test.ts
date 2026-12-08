@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { convert, currencyOptions, formatCurrency, parseCurrencyApi, parseExchangeRateApi, PINNED_CURRENCIES } from "./fx";
-import { foreignCurrencies, formatQuantity, lineFigures, pricingSummary } from "./pricing";
+import { detailLabel, foreignCurrencies, formatQuantity, lineFigures, pricingSummary } from "./pricing";
 
 const line = (quantity: number, unit: "metre" | "piece" | "design" | "flat", vendor: number, client: number, currency = "INR") => ({
   quantity,
@@ -162,5 +162,14 @@ describe("helpers", () => {
     expect(formatQuantity(1, "design")).toBe("1 design");
     expect(formatQuantity(2.5, "kg")).toBe("2.5 kg");
     expect(formatQuantity(1, "flat")).toBe("Flat");
+  });
+});
+
+describe("detailLabel", () => {
+  it("names the free-text detail by item type", () => {
+    expect(detailLabel("Fabric cost")).toBe("Fabric");
+    expect(detailLabel("Designing")).toBe("Print name");
+    expect(detailLabel("Embroidery")).toBe("Name");
+    expect(detailLabel(undefined)).toBe("Name");
   });
 });

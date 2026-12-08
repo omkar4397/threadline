@@ -36,7 +36,7 @@ export function quoteSheet(args: { title: string; currency: string; lines: Expor
   const header = cur([
     "Vendor / designer",
     "Item",
-    "Fabric / product",
+    "Fabric / print / product",
     "Quantity",
     "Pricing",
     "Vendor price ₹",

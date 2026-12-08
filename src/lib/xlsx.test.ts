@@ -53,7 +53,7 @@ describe("quoteSheet", () => {
     expect(s.rows[0]).toEqual([
       "Vendor / designer",
       "Item",
-      "Fabric / product",
+      "Fabric / print / product",
       "Quantity",
       "Pricing",
       "Vendor price ₹",

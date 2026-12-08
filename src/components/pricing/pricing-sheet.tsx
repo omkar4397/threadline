@@ -6,7 +6,7 @@ import { useConfirm } from "@/components/ui/confirm";
 import { useToast } from "@/components/ui/toast";
 import { deleteRow, insertRow, updateRow } from "@/lib/mutations";
 import { formatCurrency, type RateMap } from "@/lib/fx";
-import { clientRateInr, feeInr, formatPct, lineFigures, PRICING_UNITS, pricingSummary, toClientCurrency, UNIT_LABEL, type PricingUnit } from "@/lib/pricing";
+import { clientRateInr, detailLabel, feeInr, formatPct, lineFigures, PRICING_UNITS, pricingSummary, toClientCurrency, UNIT_LABEL, type PricingUnit } from "@/lib/pricing";
 import { errorMessage } from "@/lib/form";
 import type { Designer, PricingItemType, PricingLine, PricingProduct, Project, Vendor } from "@/lib/types";
 import { pricingNames, sortByVendor } from "./pricing-section";
@@ -149,7 +149,7 @@ export function PricingSheet({
           <tr className="bg-stone-50">
             <th className={head}>{sortable("vendor", "Vendor / designer")}</th>
             <th className={head}>{sortable("item", "Item")}</th>
-            <th className={head}>Fabric / product</th>
+            <th className={`${head} whitespace-normal! leading-tight`}>Fabric / print / product</th>
             <th className={`${head} text-right`}>Qty</th>
             <th className={head}>Unit</th>
             <th className={head}>Pricing</th>
@@ -457,7 +457,7 @@ function SheetRow({
             ))}
           </select>
         ) : type?.detail === "text" ? (
-          <input {...inputProps("detail", 2)} aria-label="Fabric or name" maxLength={120} placeholder="name" className={cellInput} />
+          <input {...inputProps("detail", 2)} aria-label={detailLabel(type.name)} maxLength={120} placeholder={detailLabel(type.name).toLowerCase()} className={cellInput} />
         ) : (
           <span className="block px-2 py-2 text-stone-300">—</span>
         )}

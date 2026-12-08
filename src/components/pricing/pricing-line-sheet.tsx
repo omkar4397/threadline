@@ -11,7 +11,7 @@ import { useToast } from "@/components/ui/toast";
 import { deleteRow, insertRow, updateRow } from "@/lib/mutations";
 import { findCategoryByName } from "@/lib/expenses";
 import { formatCurrency, type RateMap } from "@/lib/fx";
-import { clientRateInr, DETAIL_LABEL, formatPct, lineFigures, PRICING_UNITS, UNIT_LABEL, type PricingDetail, type PricingUnit } from "@/lib/pricing";
+import { clientRateInr, DETAIL_LABEL, detailLabel, formatPct, lineFigures, PRICING_UNITS, UNIT_LABEL, type PricingDetail, type PricingUnit } from "@/lib/pricing";
 import { errorMessage } from "@/lib/form";
 import type { Designer, PricingItemType, PricingLine, PricingProduct, Vendor } from "@/lib/types";
 import { ensureLockedRate } from "./rate-lock";
@@ -27,7 +27,7 @@ export type PricingLineSheetProps = {
   currency: string;
   itemTypes: PricingItemType[];
   products: PricingProduct[];
-  fabricNames: string[];
+  detailNames: Record<string, string[]>;
   locked: RateMap;
   latest: RateMap | null;
   vendors: Vendor[];
@@ -47,7 +47,7 @@ function num(value: string) {
   return Number.isFinite(n) ? n : NaN;
 }
 
-function LineForm({ onClose, projectId, line, currency, itemTypes, products, fabricNames, locked, latest, vendors, designers }: PricingLineSheetProps) {
+function LineForm({ onClose, projectId, line, currency, itemTypes, products, detailNames, locked, latest, vendors, designers }: PricingLineSheetProps) {
   const router = useRouter();
   const toast = useToast();
   const confirm = useConfirm();
@@ -226,8 +226,14 @@ function LineForm({ onClose, projectId, line, currency, itemTypes, products, fab
       ) : null}
 
       {detailKind === "text" ? (
-        <Field label={type?.name === "Fabric cost" ? "Fabric" : "Name"} hint="Free text. Names you’ve used before are suggested.">
-          <Combobox value={detail} onChange={setDetail} options={fabricNames} maxLength={120} placeholder="e.g. Silk georgette, Velvet" />
+        <Field label={detailLabel(typeId === NEW ? newType.name : type?.name)} hint="Free text. Names you’ve used before are suggested.">
+          <Combobox
+            value={detail}
+            onChange={setDetail}
+            options={detailNames[typeId] ?? []}
+            maxLength={120}
+            placeholder={detailLabel(typeId === NEW ? newType.name : type?.name) === "Print name" ? "e.g. Floral vine, Paisley" : "e.g. Silk georgette, Velvet"}
+          />
         </Field>
       ) : null}
 

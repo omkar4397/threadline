@@ -17,6 +17,14 @@ export const UNIT_LABEL: Record<PricingUnit, { one: string; many: string; per: s
   flat: { one: "flat amount", many: "flat amount", per: "flat amount" },
 };
 
+/** What the free-text detail of an item type is called ("Fabric", "Print name"). */
+export function detailLabel(typeName: string | null | undefined) {
+  const name = (typeName ?? "").toLowerCase();
+  if (name.includes("fabric")) return "Fabric";
+  if (name.includes("design") || name.includes("print")) return "Print name";
+  return "Name";
+}
+
 export const DETAIL_LABEL: Record<PricingDetail, string> = {
   none: "No extra detail",
   text: "Free-text name",
